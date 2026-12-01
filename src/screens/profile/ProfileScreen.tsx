@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Image,
   Modal,
   Pressable,
@@ -17,6 +16,7 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
 import { STUDY_LANGUAGE_LABELS, useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -165,6 +165,7 @@ export const ProfileScreen: React.FC = () => {
   const { isDark, mode, toggleTheme } = useTheme();
   const c = getPalette(isDark);
   const { user, entitlements, isAuthenticated, selectedLang, logout, refreshSession } = useAuth();
+  const { showInfo, showConfirm } = useToast();
 
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [devModalVisible, setDevModalVisible] = useState(false);
@@ -195,23 +196,22 @@ export const ProfileScreen: React.FC = () => {
   }, []);
 
   const comingSoon = useCallback(
-    (title: string) => Alert.alert(title, 'This feature is coming soon.'),
-    [],
+    (title: string) => showInfo('This feature is coming soon.', title),
+    [showInfo],
   );
 
   const handleLogout = useCallback(() => {
-    Alert.alert('Log out', 'Are you sure you want to log out of your account?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Log out',
-        style: 'destructive',
-        onPress: async () => {
-          await logout();
-          navigation.reset({ index: 0, routes: [{ name: 'Welcome' }] });
-        },
+    showConfirm({
+      title: 'Log out',
+      message: 'Are you sure you want to log out of your account?',
+      confirmText: 'Log out',
+      cancelText: 'Cancel',
+      onConfirm: async () => {
+        await logout();
+        navigation.reset({ index: 0, routes: [{ name: 'Welcome' }] });
       },
-    ]);
-  }, [logout, navigation]);
+    });
+  }, [logout, navigation, showConfirm]);
 
   const studyLanguageLabel = STUDY_LANGUAGE_LABELS[selectedLang] || 'English';
   const licenceDaysLabel = entitlements?.is_active

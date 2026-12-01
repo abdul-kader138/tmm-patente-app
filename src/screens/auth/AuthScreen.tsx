@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
+  Keyboard,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -20,6 +21,8 @@ import { ArrowLeft } from 'lucide-react-native';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import { PhoneInputField, PhoneValue } from '../../components/PhoneInputField';
 import { getHeaderTopInset } from '../../utils/safeArea';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList, 'Auth'>;
@@ -27,12 +30,14 @@ type AuthRouteProp = RouteProp<RootStackParamList, 'Auth'>;
 type AuthMode = 'login' | 'register' | 'two_factor';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NAME_PATTERN = /^[\p{L}\s'-]+$/u;
 
 export const AuthScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const route = useRoute<AuthRouteProp>();
   const insets = useSafeAreaInsets();
   const { isDark } = useTheme();
+  const { showError, showSuccess, showWarning } = useToast();
   const {
     signIn,
     submit2FAChallenge,
@@ -42,7 +47,9 @@ export const AuthScreen: React.FC = () => {
     onboardingDone,
   } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>(route.params?.initialMode === 'register' ? 'register' : 'login');
+  const [mode, setMode] = useState<AuthMode>(
+    route.params?.initialMode === 'register' ? 'register' : 'login',
+  );
 
   // Shared / Login state
   const [email, setEmail] = useState('');
@@ -53,6 +60,7 @@ export const AuthScreen: React.FC = () => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
+  const [phoneValue, setPhoneValue] = useState<PhoneValue | null>(null);
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [referralCode, setReferralCode] = useState('');
@@ -67,11 +75,19 @@ export const AuthScreen: React.FC = () => {
   const [forgotVisible, setForgotVisible] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotSending, setForgotSending] = useState(false);
-  const [forgotFeedback, setForgotFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
-  // Submission & banners
   const [submitting, setSubmitting] = useState(false);
-  const [banner, setBanner] = useState<{ type: 'error' | 'success' | 'warning'; text: string } | null>(null);
+  const submittingRef = useRef(false);
+  const forgotSendingRef = useRef(false);
+
+  useEffect(() => {
+    if (!forgotVisible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setForgotVisible(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [forgotVisible]);
 
   useEffect(() => {
     if (route.params?.initialMode) {
@@ -92,7 +108,6 @@ export const AuthScreen: React.FC = () => {
     primary: isDark ? '#5B7CFF' : '#2D5BFF',
     tabBg: isDark ? '#0F1524' : '#EEF2F7',
     tabActiveBg: isDark ? '#1B2547' : '#FFFFFF',
-    divider: isDark ? '#1E2740' : '#E2E8F0',
   };
 
   const navigateAfterAuth = () => {
@@ -109,17 +124,20 @@ export const AuthScreen: React.FC = () => {
   };
 
   const handleLoginSubmit = async () => {
-    setBanner(null);
-    const trimmedEmail = email.trim();
-    if (!EMAIL_REGEX.test(trimmedEmail)) {
-      setBanner({ type: 'error', text: 'Please enter a valid email address.' });
+    if (submittingRef.current || submitting) return;
+    Keyboard.dismiss();
+
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+      showWarning('Please enter a valid email address.', 'Invalid Email');
       return;
     }
-    if (!password) {
-      setBanner({ type: 'error', text: 'Please enter your password.' });
+    if (!password.trim()) {
+      showWarning('Please enter your password.', 'Required Field');
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await signIn(trimmedEmail, password);
@@ -127,78 +145,126 @@ export const AuthScreen: React.FC = () => {
         setChallengeToken(res.challengeToken);
         setTwoFactorCode('');
         setMode('two_factor');
-        setBanner({
-          type: 'warning',
-          text: res.message || 'Enter the 6-digit verification code from your authenticator app.',
-        });
+        showWarning(
+          res.message || 'Enter the 6-digit verification code from your authenticator app.',
+          'Two-Factor Authentication',
+        );
         return;
       }
 
       if (!res.ok) {
-        setBanner({
-          type: res.emailUnverified ? 'warning' : 'error',
-          text: res.error || 'Unable to sign in. Please check your credentials.',
-        });
+        if (res.emailUnverified) {
+          showWarning(
+            res.error || 'Please verify your email address before signing in. Check your inbox for the confirmation link.',
+            'Email Verification Required',
+          );
+        } else {
+          showError(res.error || 'Please check your credentials.', 'Sign In Failed');
+        }
         return;
       }
 
       navigateAfterAuth();
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handle2FASubmit = async () => {
-    setBanner(null);
+    if (submittingRef.current || submitting) return;
+    Keyboard.dismiss();
+
     const trimmedCode = twoFactorCode.trim();
     if (trimmedCode.length < 6) {
-      setBanner({ type: 'error', text: 'Enter your 6-digit authenticator or recovery code.' });
+      showWarning('Enter your 6-digit authenticator or recovery code.', 'Verification Required');
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await submit2FAChallenge(challengeToken, trimmedCode);
       if (!res.ok) {
-        setBanner({ type: 'error', text: res.error || 'Invalid two-factor verification code.' });
+        showError(res.error || 'Invalid two-factor verification code.', 'Verification Failed');
         return;
       }
       navigateAfterAuth();
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleRegisterSubmit = async () => {
-    setBanner(null);
-    if (!firstName.trim() || !lastName.trim()) {
-      setBanner({ type: 'error', text: 'Please enter both your first name and last name.' });
+    if (submittingRef.current || submitting) return;
+    Keyboard.dismiss();
+
+    const cleanFirst = firstName.trim();
+    const cleanLast = lastName.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const firstLetters = (cleanFirst.match(/\p{L}/gu) ?? []).length;
+    const lastLetters = (cleanLast.match(/\p{L}/gu) ?? []).length;
+
+    if (firstLetters < 2) {
+      showWarning('First name must contain at least 2 letters.', 'Invalid Name');
       return;
     }
-    if (!EMAIL_REGEX.test(email.trim())) {
-      setBanner({ type: 'error', text: 'Please enter a valid email address.' });
+    if (lastLetters < 2) {
+      showWarning('Last name must contain at least 2 letters.', 'Invalid Name');
       return;
     }
-    if (password.length < 8) {
-      setBanner({ type: 'error', text: 'Password must be at least 8 characters long.' });
+    if (!NAME_PATTERN.test(cleanFirst) || !NAME_PATTERN.test(cleanLast)) {
+      showWarning('First and last names can only contain alphabetic letters.', 'Invalid Name');
+      return;
+    }
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      showWarning('Please enter a valid email address.', 'Invalid Email');
+      return;
+    }
+    if (phone.trim() && phoneValue && !phoneValue.isValid) {
+      showWarning(
+        'Please enter a valid phone number for the selected country code.',
+        'Invalid Phone',
+      );
+      return;
+    }
+    if (!password) {
+      showWarning('Please enter a password.', 'Required Field');
+      return;
+    }
+    if (!passwordConfirm) {
+      showWarning('Please confirm your password.', 'Required Field');
       return;
     }
     if (password !== passwordConfirm) {
-      setBanner({ type: 'error', text: 'Password confirmation does not match.' });
+      showWarning(
+        'The passwords do not match. Please ensure both passwords are identical.',
+        'Password Mismatch',
+      );
+      return;
+    }
+    if (password.length < 8) {
+      showWarning('Password must be at least 8 characters long.', 'Password Requirement');
       return;
     }
     if (!consent) {
-      setBanner({ type: 'error', text: 'You must accept the Terms of Service & Privacy Policy.' });
+      showWarning(
+        'You must accept the Terms of Service & Privacy Policy to continue.',
+        'Consent Required',
+      );
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await register({
-        first_name: firstName.trim(),
-        last_name: lastName.trim(),
-        email: email.trim(),
-        phone: phone.trim() ? phone.trim() : null,
+        first_name: cleanFirst,
+        last_name: cleanLast,
+        email: cleanEmail,
+        phone: phone.trim() || null,
+        phone_country: phone.trim() ? phoneValue?.countryCode || null : null,
         password,
         password_confirmation: passwordConfirm,
         marketing_opt_in: marketingOptIn,
@@ -207,90 +273,62 @@ export const AuthScreen: React.FC = () => {
       });
 
       if (!res.ok) {
-        setBanner({ type: 'error', text: res.error || 'Registration failed.' });
+        showError(res.error || 'Could not create account.', 'Registration Failed');
         return;
       }
 
       setPassword('');
       setPasswordConfirm('');
       setMode('login');
-      setBanner({
-        type: 'success',
-        text:
-          res.message ||
-          'Account created! A verification email has been sent. Verify your email, then sign in.',
-      });
+      showSuccess(
+        res.message ||
+          `We have sent a verification email to ${cleanEmail}. Please click the link to activate your account, then sign in.`,
+        'Account Created',
+      );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleForgotSubmit = async () => {
-    setForgotFeedback(null);
-    if (!EMAIL_REGEX.test(forgotEmail.trim())) {
-      setForgotFeedback({ type: 'error', text: 'Enter the email address associated with your account.' });
+    if (forgotSendingRef.current || forgotSending) return;
+    Keyboard.dismiss();
+    const cleanEmail = forgotEmail.trim().toLowerCase();
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      showWarning('Please enter a valid email address.', 'Invalid Email');
       return;
     }
+
+    forgotSendingRef.current = true;
     setForgotSending(true);
     try {
-      const res = await requestPasswordReset(forgotEmail.trim());
+      const res = await requestPasswordReset(cleanEmail);
       if (!res.ok) {
-        setForgotFeedback({ type: 'error', text: res.error || 'Failed to send reset email.' });
+        showError(res.error || 'Could not send reset link.', 'Error');
       } else {
-        setForgotFeedback({
-          type: 'success',
-          text: res.message || 'If registered, a password reset link has been sent to your email.',
-        });
+        setForgotVisible(false);
+        showSuccess(
+          res.message || 'If an account exists, a password reset link was sent.',
+          'Password Reset',
+        );
       }
     } finally {
+      forgotSendingRef.current = false;
       setForgotSending(false);
     }
-  };
-
-  const renderBanner = () => {
-    if (!banner) return null;
-    const tone =
-      banner.type === 'success'
-        ? {
-            bg: isDark ? '#0C2B20' : '#ECFDF3',
-            border: isDark ? '#155E44' : '#ABEFC6',
-            fg: isDark ? '#34D399' : '#067647',
-            icon: 'checkmark-circle' as const,
-          }
-        : banner.type === 'warning'
-          ? {
-              bg: isDark ? '#33220E' : '#FFFAEB',
-              border: isDark ? '#784A12' : '#FEDF89',
-              fg: isDark ? '#FBBF24' : '#B54708',
-              icon: 'alert-circle' as const,
-            }
-          : {
-              bg: isDark ? '#2D1618' : '#FEF3F2',
-              border: isDark ? '#692329' : '#FECDCA',
-              fg: isDark ? '#F97066' : '#B42318',
-              icon: 'close-circle' as const,
-            };
-
-    return (
-      <View style={[styles.bannerBox, { backgroundColor: tone.bg, borderColor: tone.border }]}>
-        <Ionicons name={tone.icon} size={18} color={tone.fg} style={{ marginTop: 1 }} />
-        <Text style={[styles.bannerText, { color: tone.fg }]}>{banner.text}</Text>
-      </View>
-    );
   };
 
   const statusBarOffset = getHeaderTopInset(insets, 14);
 
   return (
     <View style={[styles.root, { backgroundColor: palette.bg }]}>
-      {/* Header */}
       <View style={[styles.headerBar, { paddingTop: statusBarOffset }]}>
         <TouchableOpacity
           style={[styles.backButton, { backgroundColor: palette.card, borderColor: palette.border }]}
           onPress={() => {
             if (mode === 'two_factor') {
               setMode('login');
-              setBanner(null);
             } else if (navigation.canGoBack()) {
               navigation.goBack();
             } else {
@@ -339,10 +377,7 @@ export const AuthScreen: React.FC = () => {
                   styles.tabButton,
                   mode === 'login' && { backgroundColor: palette.tabActiveBg },
                 ]}
-                onPress={() => {
-                  setMode('login');
-                  setBanner(null);
-                }}
+                onPress={() => setMode('login')}
                 activeOpacity={0.85}
               >
                 <Text
@@ -359,10 +394,7 @@ export const AuthScreen: React.FC = () => {
                   styles.tabButton,
                   mode === 'register' && { backgroundColor: palette.tabActiveBg },
                 ]}
-                onPress={() => {
-                  setMode('register');
-                  setBanner(null);
-                }}
+                onPress={() => setMode('register')}
                 activeOpacity={0.85}
               >
                 <Text
@@ -376,8 +408,6 @@ export const AuthScreen: React.FC = () => {
               </TouchableOpacity>
             </View>
           )}
-
-          {renderBanner()}
 
           <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
             {mode === 'two_factor' ? (
@@ -432,7 +462,7 @@ export const AuthScreen: React.FC = () => {
                   ]}
                   value={email}
                   onChangeText={setEmail}
-                  placeholder="you@example.com"
+                  placeholder="name@email.com"
                   placeholderTextColor={palette.placeholder}
                   keyboardType="email-address"
                   autoCapitalize="none"
@@ -474,7 +504,6 @@ export const AuthScreen: React.FC = () => {
                   style={styles.forgotLinkWrap}
                   onPress={() => {
                     setForgotEmail(email.trim());
-                    setForgotFeedback(null);
                     setForgotVisible(true);
                   }}
                 >
@@ -510,7 +539,7 @@ export const AuthScreen: React.FC = () => {
                       ]}
                       value={firstName}
                       onChangeText={setFirstName}
-                      placeholder="Rahim"
+                      placeholder="First name"
                       placeholderTextColor={palette.placeholder}
                       autoCapitalize="words"
                     />
@@ -528,7 +557,7 @@ export const AuthScreen: React.FC = () => {
                       ]}
                       value={lastName}
                       onChangeText={setLastName}
-                      placeholder="Uddin"
+                      placeholder="Last name"
                       placeholderTextColor={palette.placeholder}
                       autoCapitalize="words"
                     />
@@ -547,30 +576,21 @@ export const AuthScreen: React.FC = () => {
                   ]}
                   value={email}
                   onChangeText={setEmail}
-                  placeholder="you@example.com"
+                  placeholder="name@email.com"
                   placeholderTextColor={palette.placeholder}
                   keyboardType="email-address"
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
 
-                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 14 }]}>
-                  Phone (optional)
-                </Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: palette.inputBg,
-                      borderColor: palette.inputBorder,
-                      color: palette.title,
-                    },
-                  ]}
+                <PhoneInputField
+                  label="Phone (optional)"
+                  defaultCountry="IT"
                   value={phone}
-                  onChangeText={setPhone}
-                  placeholder="+39 300 000 0000"
-                  placeholderTextColor={palette.placeholder}
-                  keyboardType="phone-pad"
+                  onChangePhone={(val) => {
+                    setPhoneValue(val);
+                    setPhone(val.fullNumber);
+                  }}
                 />
 
                 <Text style={[styles.inputLabel, { color: palette.label, marginTop: 14 }]}>Password</Text>
@@ -703,13 +723,8 @@ export const AuthScreen: React.FC = () => {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Forgot Password Modal */}
-      <Modal
-        visible={forgotVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setForgotVisible(false)}
-      >
+      {/* Forgot Password Overlay (keeps root FloatingSnackbar visible above it) */}
+      {forgotVisible && (
         <Pressable style={styles.modalBackdrop} onPress={() => setForgotVisible(false)}>
           <Pressable
             style={[styles.modalCard, { backgroundColor: palette.card, borderColor: palette.border }]}
@@ -737,22 +752,11 @@ export const AuthScreen: React.FC = () => {
               ]}
               value={forgotEmail}
               onChangeText={setForgotEmail}
-              placeholder="you@example.com"
+              placeholder="name@email.com"
               placeholderTextColor={palette.placeholder}
               keyboardType="email-address"
               autoCapitalize="none"
             />
-
-            {forgotFeedback && (
-              <Text
-                style={[
-                  styles.forgotFeedback,
-                  { color: forgotFeedback.type === 'success' ? '#10B981' : '#EF4444' },
-                ]}
-              >
-                {forgotFeedback.text}
-              </Text>
-            )}
 
             <TouchableOpacity
               style={[styles.primaryBtn, { backgroundColor: palette.primary, marginTop: 16 }]}
@@ -768,7 +772,7 @@ export const AuthScreen: React.FC = () => {
             </TouchableOpacity>
           </Pressable>
         </Pressable>
-      </Modal>
+      )}
     </View>
   );
 };
@@ -822,21 +826,6 @@ const styles = StyleSheet.create({
   tabText: {
     fontSize: 14,
     fontWeight: '700',
-  },
-  bannerBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 12,
-    marginBottom: 14,
-  },
-  bannerText: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 19,
-    fontWeight: '600',
   },
   card: {
     borderRadius: 20,
@@ -915,11 +904,17 @@ const styles = StyleSheet.create({
     textDecorationLine: 'underline',
   },
   modalBackdrop: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 24,
+    zIndex: 100,
+    elevation: 10,
   },
   modalCard: {
     width: '100%',
@@ -941,11 +936,5 @@ const styles = StyleSheet.create({
   modalSub: {
     fontSize: 13,
     lineHeight: 19,
-  },
-  forgotFeedback: {
-    fontSize: 13,
-    lineHeight: 18,
-    fontWeight: '600',
-    marginTop: 10,
   },
 });

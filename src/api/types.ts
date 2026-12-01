@@ -53,6 +53,7 @@ export interface RegisterPayload {
   last_name: string;
   email: string;
   phone?: string | null;
+  phone_country?: string | null;
   password: string;
   password_confirmation: string;
   marketing_opt_in?: boolean;
