@@ -162,7 +162,7 @@ export const WelcomeScreen: React.FC = () => {
               activeOpacity={0.7}
               accessibilityRole="button"
               accessibilityLabel="Use phone number"
-              onPress={() => navigation.navigate('Language')}
+              onPress={() => navigation.navigate('Auth', { initialMode: 'login' })}
             >
               <Text style={styles.phoneButtonText}>Use phone number</Text>
             </TouchableOpacity>

@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -10,49 +11,47 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { STUDY_LANGUAGE_LABELS, useAuth } from '../../context/AuthContext';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 type McIconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
 
 /* -------------------------------------------------------------------------- */
-/* Data                                                                       */
+/* Helpers & Step 2-7 Study Metric Placeholders                               */
 /* -------------------------------------------------------------------------- */
 
-// TODO: replace with the real user / settings stores.
-const PROFILE = {
-  name: 'Rahim Uddin',
-  userId: '48213',
-  email: 'rahim@example.com',
-  premiumUntil: '2027-03-12' as string | null, // null => not premium
+const DEFAULT_STUDY_METRICS = {
   readinessPercent: 78,
   licenceCategory: 'Patente B',
-  studyLanguage: 'English',
   quizSummary: '30 Q · 20 min',
   offlineSize: '1.2 GB',
-  licenceDaysLabel: '180 days',
 };
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-// Manual formatting (no Intl dependency): "2027-03-12" -> "12 Mar 2027"
+// Manual formatting (no Intl dependency): "2027-03-12" or ISO timestamp -> "12 Mar 2027"
 const formatDate = (iso: string) => {
-  const [y, m, d] = iso.split('-').map(Number);
+  const datePart = iso.slice(0, 10);
+  const [y, m, d] = datePart.split('-').map(Number);
+  if (!y || !m || !d || !MONTHS[m - 1]) return iso;
   return `${d} ${MONTHS[m - 1]} ${y}`;
 };
 
-const getInitials = (name: string) =>
-  name
+const getInitials = (name: string) => {
+  const initials = name
     .trim()
     .split(/\s+/)
     .slice(0, 2)
     .map((p) => p.charAt(0).toUpperCase())
     .join('');
+  return initials || 'U';
+};
 
 /* -------------------------------------------------------------------------- */
 /* Palette (light + dark)                                                     */
@@ -165,10 +164,20 @@ export const ProfileScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const { isDark, mode, toggleTheme } = useTheme();
   const c = getPalette(isDark);
+  const { user, entitlements, isAuthenticated, selectedLang, logout, refreshSession } = useAuth();
 
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [devModalVisible, setDevModalVisible] = useState(false);
   const tapCountRef = useRef(0);
   const lastTapTimeRef = useRef(0);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (isAuthenticated) {
+        void refreshSession();
+      }
+    }, [isAuthenticated, refreshSession]),
+  );
 
   const handleVersionTap = useCallback(() => {
     const now = Date.now();
@@ -196,13 +205,20 @@ export const ProfileScreen: React.FC = () => {
       {
         text: 'Log out',
         style: 'destructive',
-        onPress: () => {
-          // TODO: await authStore.signOut() / clear tokens before navigating.
+        onPress: async () => {
+          await logout();
           navigation.reset({ index: 0, routes: [{ name: 'Welcome' }] });
         },
       },
     ]);
-  }, [navigation]);
+  }, [logout, navigation]);
+
+  const studyLanguageLabel = STUDY_LANGUAGE_LABELS[selectedLang] || 'English';
+  const licenceDaysLabel = entitlements?.is_active
+    ? typeof entitlements.days_remaining === 'number'
+      ? `${entitlements.days_remaining} days`
+      : 'Active'
+    : 'Free';
 
   const sections = useMemo<MenuSection[]>(
     () => [
@@ -215,28 +231,28 @@ export const ProfileScreen: React.FC = () => {
             key: 'progress',
             icon: { set: 'ion', name: 'stats-chart', tone: 'green' },
             label: 'Learning progress',
-            value: `${PROFILE.readinessPercent}% ready`,
+            value: `${DEFAULT_STUDY_METRICS.readinessPercent}% ready`,
             onPress: () => navigation.navigate('MainTabs', { screen: 'Progress' }),
           },
           {
             key: 'category',
             icon: { set: 'ion', name: 'car', tone: 'blue' },
             label: 'Licence category',
-            value: PROFILE.licenceCategory,
+            value: DEFAULT_STUDY_METRICS.licenceCategory,
             onPress: () => navigation.navigate('QuizSettings'),
           },
           {
             key: 'language',
             icon: { set: 'ion', name: 'language', tone: 'purple' },
             label: 'Study language',
-            value: PROFILE.studyLanguage,
-            onPress: () => navigation.navigate('Language'),
+            value: studyLanguageLabel,
+            onPress: () => navigation.navigate('Language', { fromProfile: true }),
           },
           {
             key: 'quiz',
             icon: { set: 'mci', name: 'target', tone: 'gray' },
             label: 'Quiz settings',
-            value: PROFILE.quizSummary,
+            value: DEFAULT_STUDY_METRICS.quizSummary,
             onPress: () => navigation.navigate('QuizSettings'),
           },
           // Not in the mockup, kept on purpose.
@@ -264,7 +280,7 @@ export const ProfileScreen: React.FC = () => {
             key: 'offline',
             icon: { set: 'ion', name: 'download-outline', tone: 'gray' },
             label: 'Offline downloads',
-            value: PROFILE.offlineSize,
+            value: DEFAULT_STUDY_METRICS.offlineSize,
             // TODO: navigate to the downloads manager.
             onPress: () => comingSoon('Offline downloads'),
           },
@@ -278,7 +294,7 @@ export const ProfileScreen: React.FC = () => {
             key: 'store',
             icon: { set: 'mci', name: 'crown-outline', tone: 'orange' },
             label: 'Store & licence key',
-            value: PROFILE.licenceDaysLabel,
+            value: licenceDaysLabel,
             onPress: () => navigation.navigate('Paywall'),
           },
           {
@@ -301,46 +317,79 @@ export const ProfileScreen: React.FC = () => {
             label: 'Support 24h',
             onPress: () => navigation.navigate('SupportChat'),
           },
-          {
-            key: 'logout',
-            icon: { set: 'ion', name: 'log-out-outline', tone: 'red' },
-            label: 'Log out',
-            onPress: handleLogout,
-          },
+          isAuthenticated
+            ? {
+                key: 'logout',
+                icon: { set: 'ion', name: 'log-out-outline', tone: 'red' },
+                label: 'Log out',
+                onPress: handleLogout,
+              }
+            : {
+                key: 'signin',
+                icon: { set: 'ion', name: 'log-in-outline', tone: 'blue' },
+                label: 'Sign in / Register',
+                onPress: () => navigation.navigate('Auth', { initialMode: 'login' }),
+              },
         ],
       },
     ],
-    [navigation, mode, toggleTheme, comingSoon, handleLogout],
+    [navigation, mode, toggleTheme, comingSoon, handleLogout, isAuthenticated, studyLanguageLabel, licenceDaysLabel],
   );
 
-  const premiumLabel = PROFILE.premiumUntil
-    ? `Full version · until ${formatDate(PROFILE.premiumUntil)}`
-    : 'Get the full version';
+  const displayName = user?.name || 'Guest Learner';
+  const displayMeta =
+    isAuthenticated && user
+      ? `ID ${user.id} · ${user.email}`
+      : 'Not signed in · Tap to sync progress';
+
+  const premiumLabel = !isAuthenticated
+    ? 'Sign in / Create account'
+    : entitlements?.is_active && entitlements.expires_at
+      ? `Full version · until ${formatDate(entitlements.expires_at)}`
+      : entitlements?.is_active
+        ? `Full version${entitlements.plan ? ` · ${entitlements.plan}` : ''}`
+        : 'Get the full version';
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: c.screenBg }]}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {/* Profile header */}
         <View style={styles.profileRow}>
-          <View style={[styles.avatar, { backgroundColor: c.avatarBg }]} accessibilityElementsHidden>
-            <Text style={[styles.avatarText, { color: c.avatarText }]}>{getInitials(PROFILE.name)}</Text>
+          <View style={[styles.avatar, { backgroundColor: c.avatarBg, overflow: 'hidden' }]} accessibilityElementsHidden>
+            {user?.avatar_url && !avatarFailed ? (
+              <Image
+                source={{ uri: user.avatar_url }}
+                style={{ width: 56, height: 56, borderRadius: 28 }}
+                onError={() => setAvatarFailed(true)}
+              />
+            ) : (
+              <Text style={[styles.avatarText, { color: c.avatarText }]}>{getInitials(displayName)}</Text>
+            )}
           </View>
 
           <View style={styles.userInfo}>
             <Text style={[styles.userName, { color: c.name }]} numberOfLines={1}>
-              {PROFILE.name}
+              {displayName}
             </Text>
             <Text style={[styles.userMeta, { color: c.meta }]} numberOfLines={1}>
-              ID {PROFILE.userId} · {PROFILE.email}
+              {displayMeta}
             </Text>
 
             <Pressable
               style={[styles.premiumBadge, { backgroundColor: c.badgeBg }]}
-              onPress={() => navigation.navigate('Paywall')}
+              onPress={() =>
+                isAuthenticated
+                  ? navigation.navigate('Paywall')
+                  : navigation.navigate('Auth', { initialMode: 'login' })
+              }
               accessibilityRole="button"
               accessibilityLabel={premiumLabel}
             >
-              <MaterialCommunityIcons name="crown-outline" size={13} color={c.badgeText} />
+              <MaterialCommunityIcons
+                name={isAuthenticated ? 'crown-outline' : 'account-circle-outline'}
+                size={13}
+                color={c.badgeText}
+              />
               <Text style={[styles.premiumText, { color: c.badgeText }]} numberOfLines={1}>
                 {premiumLabel}
               </Text>

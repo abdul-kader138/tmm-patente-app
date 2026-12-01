@@ -1,9 +1,13 @@
 import React from 'react';
+import { ActivityIndicator, View } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { RootStackParamList } from './types';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../theme/ThemeContext';
 
 import { MainTabNavigator } from './MainTabNavigator';
 import { WelcomeScreen } from '../screens/auth/WelcomeScreen';
+import { AuthScreen } from '../screens/auth/AuthScreen';
 import { LanguageScreen } from '../screens/auth/LanguageScreen';
 import { VideoLessonsScreen } from '../screens/learn/VideoLessonsScreen';
 import { LessonPlayerScreen } from '../screens/learn/LessonPlayerScreen';
@@ -28,15 +32,30 @@ import { DrivingGuideScreen } from '../screens/practical/DrivingGuideScreen';
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export const RootNavigator: React.FC = () => {
+  const { isLoading, isAuthenticated, guestMode } = useAuth();
+  const { colors } = useTheme();
+
+  if (isLoading) {
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' }}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  const initialRouteName: keyof RootStackParamList =
+    isAuthenticated || guestMode ? 'MainTabs' : 'Welcome';
+
   return (
     <Stack.Navigator
-      initialRouteName="MainTabs"
+      initialRouteName={initialRouteName}
       screenOptions={{
         headerShown: false,
         animation: 'slide_from_right',
       }}
     >
       <Stack.Screen name="Welcome" component={WelcomeScreen} />
+      <Stack.Screen name="Auth" component={AuthScreen} />
       <Stack.Screen name="MainTabs" component={MainTabNavigator} />
       <Stack.Screen name="Language" component={LanguageScreen} />
       

@@ -2,89 +2,174 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const BASE_API_URL = 'https://v1.tmmbanglapatente.it';
 const TOKEN_KEY = '@tmm_patente_auth_token';
+const DEFAULT_TIMEOUT_MS = 15000;
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly errors?: Record<string, string[]>;
+  readonly data?: unknown;
+
+  constructor(
+    message: string,
+    status: number,
+    errors?: Record<string, string[]>,
+    data?: unknown,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.errors = errors;
+    this.data = data;
+  }
+}
+
+export interface RequestOptions extends RequestInit {
+  timeoutMs?: number;
+  skipUnauthorizedHandler?: boolean;
+}
+
+/**
+ * Extracts a clean user-facing message from Laravel validation or error payloads.
+ */
+export function extractErrorMessage(data: any, status: number): string {
+  if (data && typeof data === 'object') {
+    if (data.errors && typeof data.errors === 'object') {
+      const flat = Object.values(data.errors)
+        .flat()
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+      if (flat.length > 0) {
+        return flat.join('\n');
+      }
+    }
+    if (typeof data.message === 'string' && data.message.trim().length > 0) {
+      return data.message;
+    }
+  }
+  return status > 0 ? `Request failed with status ${status}` : 'Network request failed';
+}
 
 class ApiClient {
   private token: string | null = null;
+  private unauthorizedHandler: (() => void) | null = null;
 
-  async init() {
+  async init(): Promise<string | null> {
     this.token = await AsyncStorage.getItem(TOKEN_KEY);
+    return this.token;
   }
 
-  async setToken(token: string) {
+  async setToken(token: string | null): Promise<void> {
     this.token = token;
-    await AsyncStorage.setItem(TOKEN_KEY, token);
+    if (token) {
+      await AsyncStorage.setItem(TOKEN_KEY, token);
+    } else {
+      await AsyncStorage.removeItem(TOKEN_KEY);
+    }
   }
 
-  async clearToken() {
-    this.token = null;
-    await AsyncStorage.removeItem(TOKEN_KEY);
+  async clearToken(): Promise<void> {
+    await this.setToken(null);
   }
 
   getToken(): string | null {
     return this.token;
   }
 
-  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  setUnauthorizedHandler(handler: (() => void) | null): void {
+    this.unauthorizedHandler = handler;
+  }
+
+  async request<T>(endpoint: string, options: RequestOptions = {}): Promise<{ data: T; status: number }> {
     if (!this.token) {
       this.token = await AsyncStorage.getItem(TOKEN_KEY);
     }
 
+    const { timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHandler = false, ...fetchOptions } = options;
+
     const headers: Record<string, string> = {
-      'Accept': 'application/json',
+      Accept: 'application/json',
       'Content-Type': 'application/json',
-      ...(options.headers as Record<string, string>),
+      ...(fetchOptions.headers as Record<string, string>),
     };
 
+    const hadToken = Boolean(this.token);
     if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
+      headers.Authorization = `Bearer ${this.token}`;
     }
 
     const url = endpoint.startsWith('http') ? endpoint : `${BASE_API_URL}${endpoint}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
-        ...options,
+        ...fetchOptions,
         headers,
+        signal: controller.signal,
       });
 
-      if (response.status === 401) {
-        // Token expired or invalid
-        // Optionally trigger logout event
+      const rawText = await response.text();
+      let data: any = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
       }
 
-      const data = await response.json().catch(() => null);
+      if (response.status === 401 && hadToken && !skipUnauthorizedHandler) {
+        this.unauthorizedHandler?.();
+      }
 
       if (!response.ok) {
-        throw new Error(data?.message || `Request failed with status ${response.status}`);
+        throw new ApiError(
+          extractErrorMessage(data, response.status),
+          response.status,
+          data?.errors,
+          data,
+        );
       }
 
-      return data as T;
+      return { data: data as T, status: response.status };
     } catch (error: any) {
-      console.warn(`[API ERROR] ${options.method || 'GET'} ${url}:`, error.message);
-      throw error;
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      if (error?.name === 'AbortError') {
+        throw new ApiError('Request timed out. Please check your internet connection.', 0);
+      }
+      throw new ApiError(error?.message || 'Unable to connect to the server.', 0);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  get<T>(endpoint: string) {
-    return this.request<T>(endpoint, { method: 'GET' });
+  async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
+    const res = await this.request<T>(endpoint, { ...options, method: 'GET' });
+    return res.data;
   }
 
-  post<T>(endpoint: string, body?: any) {
-    return this.request<T>(endpoint, {
+  async post<T>(endpoint: string, body?: unknown, options?: RequestOptions): Promise<T> {
+    const res = await this.request<T>(endpoint, {
+      ...options,
       method: 'POST',
-      body: body ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
+    return res.data;
   }
 
-  put<T>(endpoint: string, body?: any) {
-    return this.request<T>(endpoint, {
+  async put<T>(endpoint: string, body?: unknown, options?: RequestOptions): Promise<T> {
+    const res = await this.request<T>(endpoint, {
+      ...options,
       method: 'PUT',
-      body: body ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
+    return res.data;
   }
 
-  delete<T>(endpoint: string) {
-    return this.request<T>(endpoint, { method: 'DELETE' });
+  async delete<T>(endpoint: string, options?: RequestOptions): Promise<T> {
+    const res = await this.request<T>(endpoint, { ...options, method: 'DELETE' });
+    return res.data;
   }
 }
 

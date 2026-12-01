@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import {
   View,
   Text,
@@ -12,12 +12,13 @@ import {
   Platform,
   StatusBar as RNStatusBar,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { StudyLanguageCode } from '../../api/types';
 import { getHeaderTopInset } from '../../utils/safeArea';
 import { ArrowLeft, ArrowRight, Languages } from 'lucide-react-native';
 
@@ -29,9 +30,10 @@ if (
 }
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList, 'Language'>;
+type LanguageRouteProp = RouteProp<RootStackParamList, 'Language'>;
 
 interface LangItem {
-  code: string;
+  code: StudyLanguageCode;
   badge: string;
   name: string;
   description: string;
@@ -46,37 +48,39 @@ const LANGUAGES: LangItem[] = [
   { code: 'it', badge: 'IT', name: 'Italiano', description: 'Original exam wording only' },
 ];
 
-const STORAGE_LANG_KEY = '@tmm_patente_selected_lang';
-const STORAGE_ITALIAN_SIDE_KEY = '@tmm_patente_italian_side_by_side';
-
 export const LanguageScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
+  const route = useRoute<LanguageRouteProp>();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { isDark } = useTheme();
+  const {
+    selectedLang,
+    italianSideBySide,
+    isAuthenticated,
+    updateStudyLanguage,
+    setItalianSideBySidePref,
+    completeOnboarding,
+  } = useAuth();
 
-  const [selectedLang, setSelectedLang] = useState('en');
-  const [italianSideBySide, setItalianSideBySide] = useState(true);
+  const fromProfile = Boolean(route.params?.fromProfile);
 
-  useEffect(() => {
-    AsyncStorage.getItem(STORAGE_LANG_KEY).then((lang) => {
-      if (lang) setSelectedLang(lang);
-    });
-    AsyncStorage.getItem(STORAGE_ITALIAN_SIDE_KEY).then((val) => {
-      if (val !== null) setItalianSideBySide(val === 'true');
-    });
-  }, []);
-
-  const handleSelectLang = (code: string) => {
-    setSelectedLang(code);
-    AsyncStorage.setItem(STORAGE_LANG_KEY, code);
+  const handleSelectLang = (code: StudyLanguageCode) => {
+    void updateStudyLanguage(code);
   };
 
   const handleToggleItalian = () => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    const nextVal = !italianSideBySide;
-    setItalianSideBySide(nextVal);
-    AsyncStorage.setItem(STORAGE_ITALIAN_SIDE_KEY, String(nextVal));
+    void setItalianSideBySidePref(!italianSideBySide);
+  };
+
+  const handleFinish = async () => {
+    await completeOnboarding({ asGuest: !isAuthenticated });
+    if (fromProfile && navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.reset({ index: 0, routes: [{ name: 'MainTabs' }] });
+    }
   };
 
   const horizontalMargin = 20;
@@ -144,7 +148,7 @@ export const LanguageScreen: React.FC = () => {
         </View>
 
         <TouchableOpacity
-          onPress={() => navigation.replace('MainTabs')}
+          onPress={handleFinish}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel="Skip"
@@ -372,7 +376,7 @@ export const LanguageScreen: React.FC = () => {
               backgroundColor: isDark ? '#5B7CFF' : '#2D5BFF',
             },
           ]}
-          onPress={() => navigation.replace('MainTabs')}
+          onPress={handleFinish}
           activeOpacity={0.85}
           accessibilityRole="button"
           accessibilityLabel="Continue"

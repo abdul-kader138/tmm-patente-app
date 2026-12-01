@@ -17,7 +17,8 @@ export type MainTabParamList = {
 export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
   Welcome: undefined;
-  Language: undefined;
+  Auth: { initialMode?: 'login' | 'register' } | undefined;
+  Language: { fromProfile?: boolean } | undefined;
   VideoLessons: undefined;
   LessonPlayer: { lessonId?: number; title?: string } | undefined;
   Topics: undefined;
