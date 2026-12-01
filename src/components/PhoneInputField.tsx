@@ -505,13 +505,13 @@ export const PhoneInputField: React.FC<PhoneInputFieldProps> = ({
 
 const styles = StyleSheet.create({
   container: {
-    marginTop: 14,
+    marginTop: 10,
   },
   labelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
+    marginBottom: 4,
   },
   label: {
     fontSize: 13,
@@ -527,7 +527,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   inputRow: {
-    height: 48,
+    height: 43,
     borderRadius: 12,
     borderWidth: 1,
     flexDirection: 'row',

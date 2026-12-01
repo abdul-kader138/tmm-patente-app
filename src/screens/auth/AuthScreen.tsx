@@ -64,6 +64,7 @@ export const AuthScreen: React.FC = () => {
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [referralCode, setReferralCode] = useState('');
+  const [showReferral, setShowReferral] = useState(false);
   const [consent, setConsent] = useState(true);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
 
@@ -366,7 +367,7 @@ export const AuthScreen: React.FC = () => {
             {mode === 'two_factor'
               ? 'Confirm your identity to finish signing in on this device.'
               : mode === 'register'
-                ? 'Track your exam readiness, saved words, and video progress.'
+                ? 'Track exam readiness, saved words & video progress.'
                 : 'Continue your Patente B preparation across all your devices.'}
           </Text>
 
@@ -436,7 +437,7 @@ export const AuthScreen: React.FC = () => {
                 />
 
                 <TouchableOpacity
-                  style={[styles.primaryBtn, { backgroundColor: palette.primary, marginTop: 18 }]}
+                  style={[styles.primaryBtn, { backgroundColor: palette.primary, marginTop: 14 }]}
                   onPress={handle2FASubmit}
                   disabled={submitting}
                   activeOpacity={0.85}
@@ -564,7 +565,7 @@ export const AuthScreen: React.FC = () => {
                   </View>
                 </View>
 
-                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 14 }]}>Email</Text>
+                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 10 }]}>Email</Text>
                 <TextInput
                   style={[
                     styles.input,
@@ -593,7 +594,7 @@ export const AuthScreen: React.FC = () => {
                   }}
                 />
 
-                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 14 }]}>Password</Text>
+                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 10 }]}>Password</Text>
                 <View
                   style={[
                     styles.passwordWrap,
@@ -618,7 +619,7 @@ export const AuthScreen: React.FC = () => {
                   </TouchableOpacity>
                 </View>
 
-                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 14 }]}>
+                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 10 }]}>
                   Confirm password
                 </Text>
                 <View
@@ -645,24 +646,52 @@ export const AuthScreen: React.FC = () => {
                   </TouchableOpacity>
                 </View>
 
-                <Text style={[styles.inputLabel, { color: palette.label, marginTop: 14 }]}>
-                  Referral code (optional)
-                </Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: palette.inputBg,
-                      borderColor: palette.inputBorder,
-                      color: palette.title,
-                    },
-                  ]}
-                  value={referralCode}
-                  onChangeText={setReferralCode}
-                  placeholder="Optional code"
-                  placeholderTextColor={palette.placeholder}
-                  autoCapitalize="characters"
-                />
+                {!showReferral ? (
+                  <TouchableOpacity
+                    style={styles.referralToggle}
+                    onPress={() => setShowReferral(true)}
+                    activeOpacity={0.75}
+                  >
+                    <Ionicons name="pricetag-outline" size={14} color={palette.primary} />
+                    <Text style={[styles.referralToggleText, { color: palette.primary }]}>
+                      Have a referral code?
+                    </Text>
+                  </TouchableOpacity>
+                ) : (
+                  <View style={{ marginTop: 10 }}>
+                    <View style={styles.referralHeader}>
+                      <Text style={[styles.inputLabel, { color: palette.label, marginBottom: 4 }]}>
+                        Referral code (optional)
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setReferralCode('');
+                          setShowReferral(false);
+                        }}
+                      >
+                        <Text style={[styles.referralHideText, { color: palette.subtitle }]}>
+                          Hide
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.inputBg,
+                          borderColor: palette.inputBorder,
+                          color: palette.title,
+                        },
+                      ]}
+                      value={referralCode}
+                      onChangeText={setReferralCode}
+                      placeholder="Optional code"
+                      placeholderTextColor={palette.placeholder}
+                      autoCapitalize="characters"
+                      autoFocus
+                    />
+                  </View>
+                )}
 
                 <TouchableOpacity
                   style={styles.checkRow}
@@ -695,7 +724,7 @@ export const AuthScreen: React.FC = () => {
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={[styles.primaryBtn, { backgroundColor: palette.primary, marginTop: 18 }]}
+                  style={[styles.primaryBtn, { backgroundColor: palette.primary, marginTop: 14 }]}
                   onPress={handleRegisterSubmit}
                   disabled={submitting}
                   activeOpacity={0.85}
@@ -783,11 +812,11 @@ const styles = StyleSheet.create({
   },
   headerBar: {
     paddingHorizontal: 20,
-    paddingBottom: 8,
+    paddingBottom: 4,
   },
   backButton: {
-    width: 40,
-    height: 40,
+    width: 38,
+    height: 38,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
@@ -795,30 +824,30 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 4,
   },
   title: {
-    fontSize: 27,
+    fontSize: 25,
     fontWeight: '800',
     letterSpacing: -0.6,
-    lineHeight: 33,
-    marginBottom: 8,
+    lineHeight: 30,
+    marginBottom: 4,
   },
   subtitle: {
-    fontSize: 14,
-    lineHeight: 21,
-    marginBottom: 20,
+    fontSize: 13.5,
+    lineHeight: 19,
+    marginBottom: 12,
   },
   tabRow: {
     flexDirection: 'row',
     borderRadius: 14,
     padding: 4,
     borderWidth: 1,
-    marginBottom: 16,
+    marginBottom: 12,
   },
   tabButton: {
     flex: 1,
-    height: 40,
+    height: 38,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
@@ -830,26 +859,26 @@ const styles = StyleSheet.create({
   card: {
     borderRadius: 20,
     borderWidth: 1,
-    padding: 18,
+    padding: 14,
   },
   nameRow: {
     flexDirection: 'row',
     gap: 10,
   },
   inputLabel: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
-    marginBottom: 6,
+    marginBottom: 4,
   },
   input: {
-    height: 48,
+    height: 43,
     borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 14,
-    fontSize: 15,
+    fontSize: 14.5,
   },
   passwordWrap: {
-    height: 48,
+    height: 43,
     borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 14,
@@ -858,13 +887,35 @@ const styles = StyleSheet.create({
   },
   passwordInput: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 14.5,
     marginRight: 8,
+  },
+  referralToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    marginTop: 10,
+    paddingVertical: 2,
+  },
+  referralToggleText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  referralHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  referralHideText: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 4,
   },
   forgotLinkWrap: {
     alignSelf: 'flex-end',
     marginTop: 10,
-    marginBottom: 18,
+    marginBottom: 14,
   },
   forgotLinkText: {
     fontSize: 13,
@@ -873,30 +924,30 @@ const styles = StyleSheet.create({
   checkRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginTop: 14,
+    gap: 8,
+    marginTop: 10,
   },
   checkLabel: {
     flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12.5,
+    lineHeight: 17,
   },
   primaryBtn: {
-    height: 52,
-    borderRadius: 16,
+    height: 46,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   primaryBtnText: {
     color: '#FFFFFF',
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: '700',
   },
   guestButton: {
     alignSelf: 'center',
-    paddingVertical: 14,
+    paddingVertical: 10,
     paddingHorizontal: 20,
-    marginTop: 8,
+    marginTop: 4,
   },
   guestButtonText: {
     fontSize: 14,
