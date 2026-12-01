@@ -161,7 +161,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!mounted || epoch !== authEpochRef.current) return;
 
         if (onboardedRaw === 'true') setOnboardingDone(true);
-        if (guestRaw === 'true') setGuestMode(true);
+        if (guestRaw === 'true') {
+          await AsyncStorage.removeItem(STORAGE_KEYS.GUEST_MODE);
+        }
+        setGuestMode(false);
         if (savedLang && VALID_LANG_CODES.has(savedLang as StudyLanguageCode)) {
           hasExplicitLocalLangRef.current = true;
           setSelectedLang(savedLang as StudyLanguageCode);
@@ -341,6 +344,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const logout = useCallback(async () => {
+    authEpochRef.current += 1;
     try {
       await authApi.logout();
     } catch {

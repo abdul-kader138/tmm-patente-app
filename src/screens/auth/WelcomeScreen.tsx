@@ -15,6 +15,7 @@ import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
 import { getHeaderTopInset } from '../../utils/safeArea';
 import { Ionicons } from '@expo/vector-icons';
 import { QrCode } from 'lucide-react-native';
@@ -26,6 +27,7 @@ export const WelcomeScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const { colors, isDark } = useTheme();
+  const { showInfo } = useToast();
 
   // Mockup reference frame: 390 x 844 pt (780 x 1688 px @2x)
   // Card is exactly 700 x 600 px -> 350 x 300 pt (Aspect ratio: 7 / 6 = 1.1667)
@@ -107,7 +109,12 @@ export const WelcomeScreen: React.FC = () => {
               activeOpacity={0.85}
               accessibilityRole="button"
               accessibilityLabel="Continue with Google"
-              onPress={() => navigation.navigate('Language')}
+              onPress={() =>
+                showInfo(
+                  'Google sign-in is coming soon. Please sign in with your email and password.',
+                  'Google Sign-In',
+                )
+              }
             >
               <Ionicons
                 name="logo-google"
@@ -138,7 +145,12 @@ export const WelcomeScreen: React.FC = () => {
               activeOpacity={0.85}
               accessibilityRole="button"
               accessibilityLabel="Continue with Apple"
-              onPress={() => navigation.navigate('Language')}
+              onPress={() =>
+                showInfo(
+                  'Apple sign-in is coming soon. Please sign in with your email and password.',
+                  'Apple Sign-In',
+                )
+              }
             >
               <Ionicons
                 name="logo-apple"
@@ -175,7 +187,12 @@ export const WelcomeScreen: React.FC = () => {
           activeOpacity={0.75}
           accessibilityRole="button"
           accessibilityLabel="Scan QR code to log in"
-          onPress={() => navigation.replace('MainTabs')}
+          onPress={() =>
+            showInfo(
+              'QR code sign-in is coming soon. Please sign in with your email and password.',
+              'QR Login',
+            )
+          }
         >
           <QrCode
             size={18}

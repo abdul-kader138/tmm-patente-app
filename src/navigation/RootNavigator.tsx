@@ -32,7 +32,7 @@ import { DrivingGuideScreen } from '../screens/practical/DrivingGuideScreen';
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export const RootNavigator: React.FC = () => {
-  const { isLoading, isAuthenticated, guestMode } = useAuth();
+  const { isLoading, isAuthenticated, onboardingDone } = useAuth();
   const { colors } = useTheme();
 
   if (isLoading) {
@@ -43,19 +43,29 @@ export const RootNavigator: React.FC = () => {
     );
   }
 
-  const initialRouteName: keyof RootStackParamList =
-    isAuthenticated || guestMode ? 'MainTabs' : 'Welcome';
+  if (!isAuthenticated) {
+    return (
+      <Stack.Navigator
+        initialRouteName="Welcome"
+        screenOptions={{
+          headerShown: false,
+          animation: 'slide_from_right',
+        }}
+      >
+        <Stack.Screen name="Welcome" component={WelcomeScreen} />
+        <Stack.Screen name="Auth" component={AuthScreen} />
+      </Stack.Navigator>
+    );
+  }
 
   return (
     <Stack.Navigator
-      initialRouteName={initialRouteName}
+      initialRouteName={onboardingDone ? 'MainTabs' : 'Language'}
       screenOptions={{
         headerShown: false,
         animation: 'slide_from_right',
       }}
     >
-      <Stack.Screen name="Welcome" component={WelcomeScreen} />
-      <Stack.Screen name="Auth" component={AuthScreen} />
       <Stack.Screen name="MainTabs" component={MainTabNavigator} />
       <Stack.Screen name="Language" component={LanguageScreen} />
       

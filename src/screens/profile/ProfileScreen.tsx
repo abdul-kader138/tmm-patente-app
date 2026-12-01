@@ -208,10 +208,9 @@ export const ProfileScreen: React.FC = () => {
       cancelText: 'Cancel',
       onConfirm: async () => {
         await logout();
-        navigation.reset({ index: 0, routes: [{ name: 'Welcome' }] });
       },
     });
-  }, [logout, navigation, showConfirm]);
+  }, [logout, showConfirm]);
 
   const studyLanguageLabel = STUDY_LANGUAGE_LABELS[selectedLang] || 'English';
   const licenceDaysLabel = entitlements?.is_active

@@ -43,8 +43,6 @@ export const AuthScreen: React.FC = () => {
     submit2FAChallenge,
     register,
     requestPasswordReset,
-    enterGuestMode,
-    onboardingDone,
   } = useAuth();
 
   const [mode, setMode] = useState<AuthMode>(
@@ -111,19 +109,6 @@ export const AuthScreen: React.FC = () => {
     tabActiveBg: isDark ? '#1B2547' : '#FFFFFF',
   };
 
-  const navigateAfterAuth = () => {
-    if (!onboardingDone) {
-      navigation.navigate('Language');
-    } else {
-      navigation.reset({ index: 0, routes: [{ name: 'MainTabs' }] });
-    }
-  };
-
-  const handleContinueAsGuest = async () => {
-    await enterGuestMode();
-    navigateAfterAuth();
-  };
-
   const handleLoginSubmit = async () => {
     if (submittingRef.current || submitting) return;
     Keyboard.dismiss();
@@ -165,7 +150,7 @@ export const AuthScreen: React.FC = () => {
         return;
       }
 
-      navigateAfterAuth();
+      // RootNavigator automatically switches to the authenticated stack once user state updates.
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -190,7 +175,7 @@ export const AuthScreen: React.FC = () => {
         showError(res.error || 'Invalid two-factor verification code.', 'Verification Failed');
         return;
       }
-      navigateAfterAuth();
+      // RootNavigator automatically switches to the authenticated stack once user state updates.
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -738,17 +723,6 @@ export const AuthScreen: React.FC = () => {
               </>
             )}
           </View>
-
-          <TouchableOpacity
-            style={styles.guestButton}
-            onPress={handleContinueAsGuest}
-            activeOpacity={0.75}
-            disabled={submitting}
-          >
-            <Text style={[styles.guestButtonText, { color: palette.subtitle }]}>
-              Continue as Guest
-            </Text>
-          </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -942,17 +916,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '700',
-  },
-  guestButton: {
-    alignSelf: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    marginTop: 4,
-  },
-  guestButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    textDecorationLine: 'underline',
   },
   modalBackdrop: {
     position: 'absolute',
