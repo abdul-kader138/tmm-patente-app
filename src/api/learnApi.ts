@@ -179,3 +179,263 @@ export async function fetchVideoLessons(): Promise<VideosOverview> {
     featured,
   };
 }
+
+/* -------------------------------------------------------------------------- */
+/*  Chapter Detail                                                            */
+/* -------------------------------------------------------------------------- */
+
+export interface ChapterSubtopic {
+  id: number;
+  italianTitle: string;
+  englishTitle: string;
+  completed: number;
+  total: number;
+  errors: number;
+}
+
+export interface ChapterDetailData {
+  stats: { correct: number; errors: number; unanswered: number; total: number };
+  subtopics: ChapterSubtopic[];
+}
+
+export async function fetchChapterDetail(topicId: number): Promise<ChapterDetailData> {
+  const [questionsRes, progressRes] = await Promise.allSettled([
+    api.get<any>(`/api/v1/topics/${topicId}/questions`, { timeoutMs: 10000 }),
+    api.get<any>(`/api/v1/decks/${topicId}/progress`, { timeoutMs: 8000 }),
+  ]);
+
+  const rawQuestions =
+    questionsRes.status === 'fulfilled' ? unwrapArray(questionsRes.value) : [];
+
+  const prog =
+    progressRes.status === 'fulfilled'
+      ? progressRes.value?.data ?? progressRes.value
+      : null;
+
+  const rawSubtopics: any[] = Array.isArray(prog?.subtopics)
+    ? prog.subtopics
+    : Array.isArray(questionsRes.status === 'fulfilled' ? questionsRes.value?.subtopics : null)
+      ? (questionsRes as PromiseFulfilledResult<any>).value.subtopics
+      : [];
+
+  let subtopics: ChapterSubtopic[] = [];
+  if (rawSubtopics.length > 0) {
+    subtopics = rawSubtopics.map((s: any, idx: number) => ({
+      id: toInt(s?.id, idx + 1),
+      italianTitle: s?.title_it || s?.italian_title || s?.title || s?.name || `Section ${idx + 1}`,
+      englishTitle: s?.title_en || s?.english_title || s?.translated_title || s?.title || s?.name || `Part ${idx + 1}`,
+      completed: toInt(s?.completed ?? s?.answered, 0),
+      total: Math.max(1, toInt(s?.total ?? s?.questions_count, 1)),
+      errors: toInt(s?.errors ?? s?.wrong_count, 0),
+    }));
+  } else if (rawQuestions.length > 0) {
+    // Group flat questions by subtopic/lesson/chunk of 15 if backend doesn't return explicit subtopics
+    const map = new Map<string, { id: number; it: string; en: string; total: number; completed: number; errors: number }>();
+    rawQuestions.forEach((q: any, idx: number) => {
+      const key = String(q?.subtopic_id || q?.subtopic?.id || Math.floor(idx / 15) + 1);
+      const itTitle =
+        q?.subtopic?.title_it ||
+        q?.subtopic_title ||
+        q?.category_title ||
+        `Argomenti ${Number(key) || idx + 1}`;
+      const enTitle =
+        q?.subtopic?.title_en ||
+        q?.subtopic_name ||
+        `Questions ${Math.floor(idx / 15) * 15 + 1}–${Math.floor(idx / 15) * 15 + 15}`;
+      const entry = map.get(key) || {
+        id: toInt(q?.subtopic_id || q?.subtopic?.id, map.size + 1),
+        it: itTitle,
+        en: enTitle,
+        total: 0,
+        completed: 0,
+        errors: 0,
+      };
+      entry.total += 1;
+      if (q?.is_answered || q?.user_answer !== undefined && q?.user_answer !== null) {
+        entry.completed += 1;
+        if (q?.is_correct === false) entry.errors += 1;
+      }
+      map.set(key, entry);
+    });
+    subtopics = Array.from(map.values()).map((e) => ({
+      id: e.id,
+      italianTitle: e.it,
+      englishTitle: e.en,
+      completed: e.completed,
+      total: e.total,
+      errors: e.errors,
+    }));
+  }
+
+  const totalFromSubtopics = subtopics.reduce((acc, s) => acc + s.total, 0);
+  const completedFromSubtopics = subtopics.reduce((acc, s) => acc + s.completed, 0);
+  const errorsFromSubtopics = subtopics.reduce((acc, s) => acc + s.errors, 0);
+
+  const total = toInt(prog?.total ?? prog?.total_questions, totalFromSubtopics || rawQuestions.length);
+  const errors = toInt(prog?.errors ?? prog?.wrong_count, errorsFromSubtopics);
+  const correct = toInt(
+    prog?.correct ?? prog?.correct_count,
+    Math.max(0, completedFromSubtopics - errors),
+  );
+  const unanswered = Math.max(0, total - correct - errors);
+
+  return {
+    stats: { correct, errors, unanswered, total },
+    subtopics,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Video Detail                                                              */
+/* -------------------------------------------------------------------------- */
+
+export interface VideoChapterTimestamp {
+  time: string;
+  title: string;
+  passed: boolean;
+  active: boolean;
+}
+
+export interface VideoLessonDetail {
+  id: number;
+  title: string;
+  duration: string;
+  durationSeconds: number;
+  language: string;
+  instructorName: string;
+  instructorRole: string;
+  videoUrl: string | null;
+  linkedQuestionsCount: number;
+  topicId?: number;
+  chapters: VideoChapterTimestamp[];
+  notes: string;
+  transcript: string;
+}
+
+export async function fetchVideoDetail(videoId: number): Promise<VideoLessonDetail> {
+  const res = await api.get<any>(`/api/v1/videos/${videoId}`, { timeoutMs: 10000 });
+  const v = res?.data ?? res;
+  const dur = formatDuration(v?.duration_seconds ?? v?.duration ?? v?.length);
+  const rawChapters: any[] = Array.isArray(v?.chapters) ? v.chapters : [];
+
+  return {
+    id: toInt(v?.id, videoId),
+    title: v?.title || v?.name || `Lesson ${videoId}`,
+    duration: dur.label,
+    durationSeconds: dur.seconds,
+    language: v?.language_label || (v?.language === 'bn' ? 'Bangla' : v?.language === 'it' ? 'Italian' : 'Bangla'),
+    instructorName: v?.instructor?.name || v?.instructor_name || 'TMM Instructor',
+    instructorRole: v?.instructor?.role || v?.instructor_role || 'Patente B Instructor',
+    videoUrl: v?.video_url || v?.stream_url || v?.url || null,
+    linkedQuestionsCount: toInt(v?.linked_questions_count ?? v?.questions_count, 0),
+    topicId: v?.topic_id ?? v?.topic?.id,
+    chapters: rawChapters.map((c: any, i: number) => ({
+      time: c?.time || c?.timestamp || '00:00',
+      title: c?.title || c?.label || `Part ${i + 1}`,
+      passed: Boolean(c?.passed),
+      active: i === 0,
+    })),
+    notes: typeof v?.notes === 'string' ? v.notes : typeof v?.description === 'string' ? v.description : '',
+    transcript: typeof v?.transcript === 'string' ? v.transcript : '',
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Road Signs                                                                */
+/* -------------------------------------------------------------------------- */
+
+export interface RoadSignApiItem {
+  id: number;
+  name: string;
+  category: string;
+  masteryPercent: number;
+  imageUrl: string | null;
+}
+
+export interface RoadSignsOverview {
+  signs: RoadSignApiItem[];
+  categories: string[];
+  totalCount: number;
+}
+
+export async function fetchRoadSigns(): Promise<RoadSignsOverview> {
+  const res = await api.get<any>('/api/v1/signs?per_page=100', { timeoutMs: 10000 });
+  const raw = unwrapArray(res);
+  const signs: RoadSignApiItem[] = raw.map((s: any, idx: number) => ({
+    id: toInt(s?.id, idx + 1),
+    name: s?.name || s?.title_en || s?.title_it || s?.title || `Sign ${idx + 1}`,
+    category: s?.category?.name || s?.category_name || s?.category || 'General',
+    masteryPercent: Math.max(0, Math.min(100, toInt(s?.mastery_percentage ?? s?.mastery ?? s?.progress, 0))),
+    imageUrl: s?.image_url || s?.image || s?.icon_url || null,
+  }));
+  const uniqueCats = Array.from(new Set(signs.map((s) => s.category).filter(Boolean)));
+  const totalCount = typeof res?.meta?.total === 'number' ? res.meta.total : signs.length;
+  return {
+    signs,
+    categories: ['All', ...uniqueCats.slice(0, 6)],
+    totalCount,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Dictionary                                                                */
+/* -------------------------------------------------------------------------- */
+
+export type DictionaryThumbType =
+  | 'car'
+  | 'parking'
+  | 'carriageway'
+  | 'level-crossing'
+  | 'always-false'
+  | 'always-true';
+
+export interface DictionaryWordItem {
+  id: number;
+  wordItalian: string;
+  wordEnglish: string;
+  totalQuizzes: number;
+  trueCount: number;
+  falseCount: number;
+  thumbnailType: DictionaryThumbType;
+  imageUrl?: string | null;
+  isAlwaysTrue?: boolean;
+  isAlwaysFalse?: boolean;
+}
+
+export async function fetchDictionaryTerms(): Promise<{
+  words: DictionaryWordItem[];
+  totalCount: number;
+}> {
+  const res = await api.get<any>('/api/v1/dictionary?per_page=100', { timeoutMs: 10000 });
+  const raw = unwrapArray(res);
+  const words: DictionaryWordItem[] = raw.map((w: any, idx: number) => {
+    const isAlwaysTrue = Boolean(w?.is_always_true || w?.always_true);
+    const isAlwaysFalse = Boolean(w?.is_always_false || w?.always_false);
+    const fallbackTypes: DictionaryThumbType[] = ['car', 'parking', 'carriageway', 'level-crossing'];
+    const thumbnailType: DictionaryThumbType = isAlwaysTrue
+      ? 'always-true'
+      : isAlwaysFalse
+        ? 'always-false'
+        : fallbackTypes[idx % fallbackTypes.length];
+
+    const trueCount = toInt(w?.true_count ?? w?.vero_count, 0);
+    const falseCount = toInt(w?.false_count ?? w?.falso_count, 0);
+    const totalQuizzes = toInt(w?.total_quizzes ?? w?.questions_count, trueCount + falseCount);
+
+    return {
+      id: toInt(w?.id, idx + 1),
+      wordItalian: String(w?.word_it || w?.term_it || w?.italian || w?.word || w?.title || '').toUpperCase(),
+      wordEnglish: String(w?.translation_en || w?.meaning_en || w?.translation_bn || w?.definition || w?.english || ''),
+      totalQuizzes,
+      trueCount,
+      falseCount,
+      thumbnailType,
+      imageUrl: w?.image_url || w?.image || null,
+      isAlwaysTrue,
+      isAlwaysFalse,
+    };
+  });
+
+  const totalCount = typeof res?.meta?.total === 'number' ? res.meta.total : words.length;
+  return { words, totalCount };
+}

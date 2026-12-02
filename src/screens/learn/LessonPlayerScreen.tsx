@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -6,9 +6,11 @@ import {
   TouchableOpacity,
   ScrollView,
   StatusBar,
+  Linking,
+  ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -17,9 +19,12 @@ import { ArrowLeft, Download, Share2, RotateCw, Check } from 'lucide-react-nativ
 
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
 import { getHeaderTopInset } from '../../utils/safeArea';
+import { fetchVideoDetail, VideoLessonDetail } from '../../api/learnApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
+type LessonPlayerRoute = RouteProp<RootStackParamList, 'LessonPlayer'>;
 
 /* -------------------------------------------------------------------------- */
 /*  Design tokens (measured from the mockup, 1dp = 2px)                       */
@@ -58,20 +63,6 @@ const palette = (isDark: boolean) => ({
 /* -------------------------------------------------------------------------- */
 
 type TabKey = 'chapters' | 'notes' | 'transcript';
-
-interface ChapterTimestamp {
-  time: string;
-  title: string;
-  passed: boolean;
-  active: boolean;
-}
-
-const CHAPTERS: ChapterTimestamp[] = [
-  { time: '00:00', title: 'What a level crossing is', passed: true, active: false },
-  { time: '03:40', title: 'With barriers vs. without', passed: true, active: false },
-  { time: '06:10', title: 'Approaching: speed and distance', passed: false, active: true },
-  { time: '11:25', title: 'Stopping at the crossing', passed: false, active: false },
-];
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: 'chapters', label: 'Chapters' },
@@ -146,24 +137,59 @@ const PracticeIcon: React.FC<{ color: string }> = ({ color }) => (
 
 export const LessonPlayerScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
+  const route = useRoute<LessonPlayerRoute>();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { isDark } = useTheme();
+  const { showInfo } = useToast();
 
+  const lessonId = route.params?.lessonId ?? 1;
+  const fallbackTitle = route.params?.title ?? `Lesson ${lessonId}`;
+
+  const [detail, setDetail] = useState<VideoLessonDetail | null>(null);
+  const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<TabKey>('chapters');
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [speed, setSpeed] = useState('1.25×');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [speed, setSpeed] = useState('1.0×');
   const [ccBangla, setCcBangla] = useState(true);
 
   const colors = useMemo(() => palette(isDark), [isDark]);
 
+  useFocusEffect(
+    useCallback(() => {
+      let mounted = true;
+      void (async () => {
+        try {
+          const res = await fetchVideoDetail(lessonId);
+          if (mounted) setDetail(res);
+        } catch {
+          // Keep route fallback title if backend detail fails.
+        } finally {
+          if (mounted) setLoading(false);
+        }
+      })();
+      return () => {
+        mounted = false;
+      };
+    }, [lessonId]),
+  );
+
   const topInset = getHeaderTopInset(insets, 0);
   const contentWidth = Math.min(width - HORIZONTAL_MARGIN * 2, MAX_CONTENT_WIDTH);
-  const progressPct = `${(PROGRESS * 100).toFixed(2)}%` as const;
+  const progressPct = '0%' as const;
 
   const cycleSpeed = () => {
     const next = (SPEEDS.indexOf(speed) + 1) % SPEEDS.length;
     setSpeed(SPEEDS[next]);
+  };
+
+  const handleTogglePlay = async () => {
+    if (detail?.videoUrl) {
+      setIsPlaying((p) => !p);
+      await Linking.openURL(detail.videoUrl);
+    } else {
+      showInfo('Video stream URL is not available yet for this lesson.', 'Video Player');
+    }
   };
 
   return (
@@ -214,8 +240,8 @@ export const LessonPlayerScreen: React.FC = () => {
 
           {/* Time labels */}
           <View style={styles.timeRow}>
-            <Text style={styles.timeCurrent}>06:12</Text>
-            <Text style={styles.timeTotal}>18:40</Text>
+            <Text style={styles.timeCurrent}>00:00</Text>
+            <Text style={styles.timeTotal}>{detail?.duration ?? '10:00'}</Text>
           </View>
 
           {/* Scrubber */}
@@ -231,7 +257,7 @@ export const LessonPlayerScreen: React.FC = () => {
             <View style={styles.controlsLeft}>
               <TouchableOpacity
                 style={styles.iconButton}
-                onPress={() => setIsPlaying((p) => !p)}
+                onPress={handleTogglePlay}
                 accessibilityRole="button"
                 accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
               >
@@ -291,15 +317,17 @@ export const LessonPlayerScreen: React.FC = () => {
       >
         <View style={{ width: contentWidth }}>
           <Text style={[styles.lessonHeading, { color: colors.textPrimary }]}>
-            Lesson 12 · Level crossings
+            {detail?.title ?? fallbackTitle}
           </Text>
 
           <View style={styles.instructorRow}>
             <View style={[styles.instructorAvatar, { backgroundColor: colors.avatarBg }]}>
-              <Text style={[styles.instructorAvatarText, { color: colors.avatarText }]}>SM</Text>
+              <Text style={[styles.instructorAvatarText, { color: colors.avatarText }]}>
+                {(detail?.instructorName || 'TM').slice(0, 2).toUpperCase()}
+              </Text>
             </View>
             <Text style={[styles.instructorSubtext, { color: colors.textMuted }]}>
-              Instructor Sara M. · Bangla · Chapter 2
+              {detail ? `${detail.instructorName} · ${detail.language}` : 'Loading lesson details...'}
             </Text>
           </View>
 
@@ -335,60 +363,68 @@ export const LessonPlayerScreen: React.FC = () => {
           {/* Chapters */}
           {activeTab === 'chapters' && (
             <View style={styles.chaptersList}>
-              {CHAPTERS.map((item) => (
-                <TouchableOpacity
-                  key={item.time}
-                  style={[
-                    styles.chapterRow,
-                    item.active && { backgroundColor: colors.activeRowBg },
-                  ]}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${item.time}, ${item.title}`}
-                >
-                  <Text
+              {loading ? (
+                <ActivityIndicator size="small" color={colors.accent} style={{ marginVertical: 16 }} />
+              ) : (detail?.chapters?.length ?? 0) > 0 ? (
+                detail!.chapters.map((item) => (
+                  <TouchableOpacity
+                    key={`${item.time}-${item.title}`}
                     style={[
-                      styles.timestampText,
-                      { color: item.active ? colors.accent : colors.textMuted },
+                      styles.chapterRow,
+                      item.active && { backgroundColor: colors.activeRowBg },
                     ]}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.time}, ${item.title}`}
                   >
-                    {item.time}
-                  </Text>
+                    <Text
+                      style={[
+                        styles.timestampText,
+                        { color: item.active ? colors.accent : colors.textMuted },
+                      ]}
+                    >
+                      {item.time}
+                    </Text>
 
-                  <Text
-                    style={[
-                      styles.chapterTitle,
-                      {
-                        color: colors.textPrimary,
-                        fontWeight: item.active ? '700' : '400',
-                      },
-                    ]}
-                  >
-                    {item.title}
-                  </Text>
+                    <Text
+                      style={[
+                        styles.chapterTitle,
+                        {
+                          color: colors.textPrimary,
+                          fontWeight: item.active ? '700' : '400',
+                        },
+                      ]}
+                    >
+                      {item.title}
+                    </Text>
 
-                  {item.passed && (
-                    <Check size={16} color={colors.success} strokeWidth={2.5} />
-                  )}
-                  {item.active && (
-                    <View style={styles.nowBadge}>
-                      <Text style={[styles.nowBadgeText, { color: colors.accent }]}>Now</Text>
-                    </View>
-                  )}
-                </TouchableOpacity>
-              ))}
+                    {item.passed && (
+                      <Check size={16} color={colors.success} strokeWidth={2.5} />
+                    )}
+                    {item.active && (
+                      <View style={styles.nowBadge}>
+                        <Text style={[styles.nowBadgeText, { color: colors.accent }]}>Now</Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                ))
+              ) : (
+                <Text style={[styles.emptyState, { color: colors.textMuted }]}>
+                  No chapter markers for this lesson yet.
+                </Text>
+              )}
             </View>
           )}
 
           {activeTab === 'notes' && (
             <Text style={[styles.emptyState, { color: colors.textMuted }]}>
-              No notes for this lesson yet.
+              {detail?.notes ? detail.notes : 'No notes for this lesson yet.'}
             </Text>
           )}
 
           {activeTab === 'transcript' && (
             <Text style={[styles.emptyState, { color: colors.textMuted }]}>
-              Transcript is not available yet.
+              {detail?.transcript ? detail.transcript : 'Transcript is not available yet.'}
             </Text>
           )}
 

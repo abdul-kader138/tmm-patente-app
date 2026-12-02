@@ -7,13 +7,17 @@ import {
   FlatList,
   TextInput,
   BackHandler,
+  Image,
+  ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
 import { Ionicons } from '@expo/vector-icons';
+import { fetchRoadSigns, RoadSignApiItem } from '../../api/learnApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -245,24 +249,15 @@ export const RoadSignGlyph: React.FC<{ type: RoadSignGlyphType }> = ({ type }) =
 /* Screen                                                                     */
 /* -------------------------------------------------------------------------- */
 
-interface RoadSignItem {
-  id: number;
-  name: string;
-  category: string;
-  masteryPercent: number;
-  glyph: RoadSignGlyphType;
-}
-
-const ROAD_SIGNS: RoadSignItem[] = [
-  { id: 1, name: 'Level crossing with barriers', category: 'Danger', masteryPercent: 96, glyph: 'levelCrossing' },
-  { id: 2, name: 'Give way', category: 'Right of way', masteryPercent: 100, glyph: 'giveWay' },
-  { id: 3, name: 'Stop', category: 'Right of way', masteryPercent: 90, glyph: 'stop' },
-  { id: 4, name: 'No entry', category: 'Prohibition', masteryPercent: 82, glyph: 'noEntry' },
-  { id: 5, name: 'Speed limit 50', category: 'Prohibition', masteryPercent: 75, glyph: 'speedLimit50' },
-  { id: 6, name: 'Go straight only', category: 'Mandatory', masteryPercent: 60, glyph: 'goStraight' },
+const FALLBACK_GLYPHS: RoadSignGlyphType[] = [
+  'levelCrossing',
+  'giveWay',
+  'stop',
+  'noEntry',
+  'speedLimit50',
+  'goStraight',
 ];
 
-const CATEGORIES = ['All', 'Danger', 'Prohibition', 'Mandatory', 'Info'];
 const MASTERY_GOOD_THRESHOLD = 90;
 const MASTERY_WARNING_COLOR = '#F59E0B';
 // Offline pill uses a deeper green than the mastery dots (matches the mockup).
@@ -273,8 +268,39 @@ export const RoadSignsScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const { colors } = useTheme();
 
+  const [signs, setSigns] = useState<RoadSignApiItem[]>([]);
+  const [categories, setCategories] = useState<string[]>(['All']);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadSigns = useCallback(async () => {
+    try {
+      const overview = await fetchRoadSigns();
+      setSigns(overview.signs);
+      setCategories(overview.categories);
+    } catch {
+      // Keep last loaded signs on transient failure.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadSigns();
+    }, [loadSigns]),
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await loadSigns();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadSigns]);
 
   const handleBack = useCallback(() => {
     if (navigation.canGoBack()) {
@@ -294,13 +320,13 @@ export const RoadSignsScreen: React.FC = () => {
 
   const filteredSigns = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return ROAD_SIGNS.filter((item) => {
+    return signs.filter((item) => {
       const matchCat = selectedCategory === 'All' || item.category === selectedCategory;
       const matchSearch =
         q === '' || item.name.toLowerCase().includes(q) || item.category.toLowerCase().includes(q);
       return matchCat && matchSearch;
     });
-  }, [selectedCategory, search]);
+  }, [selectedCategory, search, signs]);
 
   return (
     <SafeAreaView
@@ -350,7 +376,7 @@ export const RoadSignsScreen: React.FC = () => {
         <FlatList
           horizontal
           showsHorizontalScrollIndicator={false}
-          data={CATEGORIES}
+          data={categories}
           keyExtractor={(item) => item}
           contentContainerStyle={styles.categoriesContent}
           renderItem={({ item }) => {
@@ -387,17 +413,34 @@ export const RoadSignsScreen: React.FC = () => {
         keyExtractor={(item) => item.id.toString()}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={styles.listContent}
-        ListEmptyComponent={
-          <Text style={[styles.emptyText, { color: colors.textMuted }]}>No signs found</Text>
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.primary} />
         }
-        renderItem={({ item }) => (
+        ListEmptyComponent={
+          loading ? (
+            <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={colors.primary} />
+            </View>
+          ) : (
+            <Text style={[styles.emptyText, { color: colors.textMuted }]}>No signs found</Text>
+          )
+        }
+        renderItem={({ item, index }) => (
           <TouchableOpacity
             style={[styles.signCard, { backgroundColor: colors.card, borderColor: colors.border }]}
             onPress={() => navigation.navigate('QuizQuestion', { topicId: item.id, mode: 'practice' })}
             activeOpacity={0.7}
           >
             <View style={[styles.visualFrame, { backgroundColor: colors.cardHighlight }]}>
-              <RoadSignGlyph type={item.glyph} />
+              {item.imageUrl ? (
+                <Image
+                  source={{ uri: item.imageUrl }}
+                  style={{ width: 64, height: 64 }}
+                  resizeMode="contain"
+                />
+              ) : (
+                <RoadSignGlyph type={FALLBACK_GLYPHS[index % FALLBACK_GLYPHS.length]} />
+              )}
             </View>
 
             <View style={styles.signInfo}>
@@ -405,7 +448,7 @@ export const RoadSignsScreen: React.FC = () => {
                 {item.name}
               </Text>
               <View style={styles.signMetaRow}>
-                <Text style={[styles.categoryName, { color: colors.textMuted }]}>
+                <Text style={[styles.categoryName, { color: colors.textMuted }]} numberOfLines={1}>
                   {item.category}
                 </Text>
                 <View style={styles.masteryPill}>

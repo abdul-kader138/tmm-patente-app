@@ -1,71 +1,25 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, Alert } from 'react-native';
-import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  ActivityIndicator,
+  RefreshControl,
+} from 'react-native';
+import { useFocusEffect, useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { ChapterSubtopic, fetchChapterDetail } from '../../api/learnApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type ChapterRoute = RouteProp<RootStackParamList, 'Chapter'>;
 
-interface Subtopic {
-  id: number;
-  italianTitle: string;
-  englishTitle: string;
-  completed: number;
-  total: number;
-  errors: number;
-}
-
 type FilterKey = 'all' | 'errors' | 'todo';
-
-// TODO: replace with data from your store / API
-const CHAPTER_STATS = { correct: 128, errors: 14, unanswered: 62, total: 204 };
-
-const SUBTOPICS: Subtopic[] = [
-  {
-    id: 1,
-    italianTitle: 'Definizioni stradali: la strada',
-    englishTitle: 'The road',
-    completed: 7,
-    total: 10,
-    errors: 1,
-  },
-  {
-    id: 2,
-    italianTitle: 'Definizioni stradali: la carreggiata',
-    englishTitle: 'The carriageway',
-    completed: 6,
-    total: 11,
-    errors: 2,
-  },
-  {
-    id: 3,
-    italianTitle: 'Parti della carreggiata',
-    englishTitle: 'Parts of the carriageway',
-    completed: 7,
-    total: 7,
-    errors: 0,
-  },
-  {
-    id: 4,
-    italianTitle: 'Definizioni stradali: la corsia',
-    englishTitle: 'The lane',
-    completed: 0,
-    total: 20,
-    errors: 0,
-  },
-  {
-    id: 5,
-    italianTitle: 'Le intersezioni',
-    englishTitle: 'Intersections',
-    completed: 12,
-    total: 14,
-    errors: 3,
-  },
-];
 
 /* Colors taken straight from the mockup */
 const BAR_GREEN = '#12B76A';
@@ -97,7 +51,7 @@ const StatColumn: React.FC<{ value: number; label: string; color: string; muted:
 );
 
 interface SubtopicCardProps {
-  item: Subtopic;
+  item: ChapterSubtopic;
   selected: boolean;
   onToggle: (id: number) => void;
 }
@@ -171,19 +125,54 @@ export const ChapterScreen: React.FC = () => {
   const chapterId = route.params?.chapterId ?? 1;
   const chapterTitle = route.params?.title ?? 'Road definitions & duties';
 
-  const [selectedIds, setSelectedIds] = useState<number[]>([1, 2, 4]);
+  const [subtopics, setSubtopics] = useState<ChapterSubtopic[]>([]);
+  const [stats, setStats] = useState({ correct: 0, errors: 0, unanswered: 0, total: 0 });
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [filter, setFilter] = useState<FilterKey>('all');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadChapter = useCallback(async () => {
+    try {
+      const detail = await fetchChapterDetail(chapterId);
+      setSubtopics(detail.subtopics);
+      setStats(detail.stats);
+      setSelectedIds((prev) =>
+        prev.length > 0 ? prev : detail.subtopics.map((s) => s.id),
+      );
+    } catch {
+      // Keep last known state on transient failure.
+    } finally {
+      setLoading(false);
+    }
+  }, [chapterId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadChapter();
+    }, [loadChapter]),
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await loadChapter();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadChapter]);
 
   const visibleSubtopics = useMemo(() => {
     switch (filter) {
       case 'errors':
-        return SUBTOPICS.filter((s) => s.errors > 0);
+        return subtopics.filter((s) => s.errors > 0);
       case 'todo':
-        return SUBTOPICS.filter((s) => s.completed < s.total);
+        return subtopics.filter((s) => s.completed < s.total);
       default:
-        return SUBTOPICS;
+        return subtopics;
     }
-  }, [filter]);
+  }, [filter, subtopics]);
 
   // Selection summary only counts what the user can currently see
   const selectedVisible = useMemo(
@@ -209,17 +198,8 @@ export const ChapterScreen: React.FC = () => {
   }, [visibleSubtopics, allVisibleSelected]);
 
   const openFilter = useCallback(() => {
-    // Android Alert supports max 3 buttons, so tapping outside closes it
-    Alert.alert(
-      'Filter',
-      undefined,
-      FILTER_OPTIONS.map((o) => ({
-        text: o.key === filter ? `${o.label} ✓` : o.label,
-        onPress: () => setFilter(o.key),
-      })),
-      { cancelable: true },
-    );
-  }, [filter]);
+    setFilterOpen((prev) => !prev);
+  }, []);
 
   const canStartQuiz = selectedCount > 0;
 
@@ -267,30 +247,64 @@ export const ChapterScreen: React.FC = () => {
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
-        bounces={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.primary} />
+        }
       >
+        {filterOpen && (
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+            {FILTER_OPTIONS.map((opt) => {
+              const active = filter === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => setFilter(opt.key)}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: active ? colors.primary : colors.border,
+                    backgroundColor: active ? colors.primary : colors.card,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '600',
+                      color: active ? '#FFFFFF' : colors.textPrimary,
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+
         {/* Stats card */}
         <View style={[styles.statsCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <StatColumn
-            value={CHAPTER_STATS.correct}
+            value={stats.correct}
             label="Correct"
             color={STAT_GREEN}
             muted={colors.textMuted}
           />
           <StatColumn
-            value={CHAPTER_STATS.errors}
+            value={stats.errors}
             label="Errors"
             color={STAT_RED}
             muted={colors.textMuted}
           />
           <StatColumn
-            value={CHAPTER_STATS.unanswered}
+            value={stats.unanswered}
             label="Unanswered"
             color={STAT_SLATE}
             muted={colors.textMuted}
           />
           <StatColumn
-            value={CHAPTER_STATS.total}
+            value={stats.total}
             label="Total"
             color={colors.textPrimary}
             muted={colors.textMuted}
@@ -311,15 +325,21 @@ export const ChapterScreen: React.FC = () => {
 
         {/* Subtopics */}
         <View style={styles.list}>
-          {visibleSubtopics.map((s) => (
-            <SubtopicCard
-              key={s.id}
-              item={s}
-              selected={selectedIds.includes(s.id)}
-              onToggle={toggleSelect}
-            />
-          ))}
-          {visibleSubtopics.length === 0 && (
+          {loading ? (
+            <View style={{ paddingVertical: 28, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={colors.primary} />
+            </View>
+          ) : (
+            visibleSubtopics.map((s) => (
+              <SubtopicCard
+                key={s.id}
+                item={s}
+                selected={selectedIds.includes(s.id)}
+                onToggle={toggleSelect}
+              />
+            ))
+          )}
+          {!loading && visibleSubtopics.length === 0 && (
             <Text style={[styles.emptyText, { color: colors.textMuted }]}>
               No topics match this filter.
             </Text>

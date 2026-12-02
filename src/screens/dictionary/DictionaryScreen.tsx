@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -7,9 +7,13 @@ import {
   FlatList,
   TextInput,
   StatusBar,
+  ActivityIndicator,
+  RefreshControl,
   useWindowDimensions,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Speech from 'expo-speech';
 import Svg, { Path, Polygon, Rect, Circle } from 'react-native-svg';
 import {
   Search,
@@ -25,6 +29,11 @@ import {
 import { useTheme } from '../../theme/ThemeContext';
 import { getHeaderTopInset } from '../../utils/safeArea';
 import { WordSheetModal } from '../quiz/WordSheetModal';
+import {
+  DictionaryThumbType,
+  DictionaryWordItem,
+  fetchDictionaryTerms,
+} from '../../api/learnApi';
 
 /* -------------------------------------------------------------------------- */
 /*  Design tokens (aligned with LessonPlayerScreen)                           */
@@ -54,84 +63,8 @@ const palette = (isDark: boolean) => ({
 /*  Data                                                                      */
 /* -------------------------------------------------------------------------- */
 
-type ThumbnailType =
-  | 'car'
-  | 'parking'
-  | 'carriageway'
-  | 'level-crossing'
-  | 'always-false'
-  | 'always-true';
-
-interface DictionaryWord {
-  id: number;
-  wordItalian: string;
-  wordEnglish: string;
-  totalQuizzes: number;
-  trueCount: number;
-  falseCount: number;
-  thumbnailType: ThumbnailType;
-  isAlwaysTrue?: boolean;
-  isAlwaysFalse?: boolean;
-}
-
-const DICTIONARY_WORDS: DictionaryWord[] = [
-  {
-    id: 1,
-    wordItalian: 'SEDILE DEL CONDUCENTE',
-    wordEnglish: "Driver's seat",
-    totalQuizzes: 12,
-    trueCount: 9,
-    falseCount: 3,
-    thumbnailType: 'car',
-  },
-  {
-    id: 2,
-    wordItalian: 'SOSTA',
-    wordEnglish: 'Stopping / parking',
-    totalQuizzes: 48,
-    trueCount: 30,
-    falseCount: 18,
-    thumbnailType: 'parking',
-  },
-  {
-    id: 3,
-    wordItalian: 'CARREGGIATA',
-    wordEnglish: 'Carriageway',
-    totalQuizzes: 96,
-    trueCount: 61,
-    falseCount: 35,
-    thumbnailType: 'carriageway',
-  },
-  {
-    id: 4,
-    wordItalian: 'PASSAGGIO A LIVELLO',
-    wordEnglish: 'Level crossing',
-    totalQuizzes: 37,
-    trueCount: 22,
-    falseCount: 15,
-    thumbnailType: 'level-crossing',
-  },
-  {
-    id: 5,
-    wordItalian: 'IMPASTICCIARE',
-    wordEnglish: 'To tamper / mess up',
-    totalQuizzes: 8,
-    trueCount: 0,
-    falseCount: 8,
-    thumbnailType: 'always-false',
-    isAlwaysFalse: true,
-  },
-  {
-    id: 6,
-    wordItalian: 'PRUDENZA',
-    wordEnglish: 'Caution / Prudence',
-    totalQuizzes: 54,
-    trueCount: 54,
-    falseCount: 0,
-    thumbnailType: 'always-true',
-    isAlwaysTrue: true,
-  },
-];
+type ThumbnailType = DictionaryThumbType;
+type DictionaryWord = DictionaryWordItem;
 
 type TabKey = 'All' | 'Saved' | 'Always true' | 'Always false';
 const TABS: TabKey[] = ['All', 'Saved', 'Always true', 'Always false'];
@@ -255,6 +188,10 @@ export const DictionaryScreen: React.FC = () => {
   const { width } = useWindowDimensions();
   const { isDark } = useTheme();
 
+  const [words, setWords] = useState<DictionaryWord[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<TabKey>('All');
   const [savedIds, setSavedIds] = useState<number[]>([]);
@@ -262,6 +199,33 @@ export const DictionaryScreen: React.FC = () => {
   const [selectedWord, setSelectedWord] = useState<DictionaryWord | null>(null);
 
   const colors = useMemo(() => palette(isDark), [isDark]);
+
+  const loadTerms = useCallback(async () => {
+    try {
+      const res = await fetchDictionaryTerms();
+      setWords(res.words);
+      setTotalCount(res.totalCount);
+    } catch {
+      // Keep last loaded words on transient failure.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadTerms();
+    }, [loadTerms]),
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await loadTerms();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadTerms]);
 
   // Same safe-area utility & content width constraint as LessonPlayerScreen
   const topInset = getHeaderTopInset(insets, 12);
@@ -274,12 +238,12 @@ export const DictionaryScreen: React.FC = () => {
   };
 
   const handleSpeak = (word: string) => {
-    // Speech.speak(word, { language: 'it-IT' });
-    console.log('Pronounce:', word);
+    Speech.stop();
+    Speech.speak(word, { language: 'it-IT', rate: 0.9 });
   };
 
   const filteredWords = useMemo(() => {
-    return DICTIONARY_WORDS.filter((item) => {
+    return words.filter((item) => {
       if (activeTab === 'Saved' && !savedIds.includes(item.id)) return false;
       if (activeTab === 'Always true' && !item.isAlwaysTrue) return false;
       if (activeTab === 'Always false' && !item.isAlwaysFalse) return false;
@@ -293,7 +257,7 @@ export const DictionaryScreen: React.FC = () => {
       }
       return true;
     });
-  }, [activeTab, savedIds, search]);
+  }, [activeTab, savedIds, search, words]);
 
   return (
     <View
@@ -313,7 +277,7 @@ export const DictionaryScreen: React.FC = () => {
               Dictionary
             </Text>
             <Text style={[styles.subtitle, { color: colors.textMuted }]}>
-              1,900 exam words with pictures
+              {totalCount > 0 ? `${totalCount.toLocaleString()} exam words` : 'Exam words & definitions'}
             </Text>
           </View>
 
@@ -408,22 +372,31 @@ export const DictionaryScreen: React.FC = () => {
         data={filteredWords}
         keyExtractor={(item) => item.id.toString()}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.accent} />
+        }
         contentContainerStyle={[
           styles.listContent,
           { paddingBottom: 32 + insets.bottom },
         ]}
         ListEmptyComponent={
-          <View style={[styles.emptyState, { width: contentWidth }]}>
-            <BookOpen size={34} color={colors.textMuted} strokeWidth={1.8} />
-            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-              No words found
-            </Text>
-            <Text style={[styles.emptySub, { color: colors.textMuted }]}>
-              {activeTab === 'Saved'
-                ? 'Tap the bookmark icon on any word to save it here.'
-                : 'Try a different Italian or English search term.'}
-            </Text>
-          </View>
+          loading ? (
+            <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={colors.accent} />
+            </View>
+          ) : (
+            <View style={[styles.emptyState, { width: contentWidth }]}>
+              <BookOpen size={34} color={colors.textMuted} strokeWidth={1.8} />
+              <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+                No words found
+              </Text>
+              <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+                {activeTab === 'Saved'
+                  ? 'Tap the bookmark icon on any word to save it here.'
+                  : 'Try a different Italian or English search term.'}
+              </Text>
+            </View>
+          )
         }
         renderItem={({ item }) => {
           const isSaved = savedIds.includes(item.id);
