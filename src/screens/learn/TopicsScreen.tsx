@@ -8,99 +8,18 @@ import {
   TextInput,
   Platform,
   Keyboard,
+  RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { fetchTopicsOverview, TopicItem } from '../../api/learnApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
-
-interface TopicItem {
-  id: number;
-  chapterNumber: number;
-  italianTitle: string;
-  title: string;
-  totalQuizzes: number;
-  /** 0-100. `null` means the chapter has not been started yet ("New"). */
-  progress: number | null;
-}
-
-interface OverallStats {
-  answered: number;
-  correctPercent: number;
-  toReview: number;
-}
-
-const TOTAL_CHAPTERS = 25;
-
-// TODO: replace with data from your store / API
-const OVERALL_STATS: OverallStats = {
-  answered: 1248,
-  correctPercent: 86,
-  toReview: 34,
-};
-
-const TOPICS_DATA: TopicItem[] = [
-  {
-    id: 1,
-    chapterNumber: 1,
-    italianTitle: "Definizioni generali e doveri nell'uso della strada",
-    title: 'Road definitions & duties',
-    totalQuizzes: 204,
-    progress: 68,
-  },
-  {
-    id: 2,
-    chapterNumber: 2,
-    italianTitle: 'Segnali di pericolo',
-    title: 'Danger signs',
-    totalQuizzes: 312,
-    progress: 96,
-  },
-  {
-    id: 3,
-    chapterNumber: 3,
-    italianTitle: 'Segnali di divieto',
-    title: 'Prohibition signs',
-    totalQuizzes: 287,
-    progress: 81,
-  },
-  {
-    id: 4,
-    chapterNumber: 4,
-    italianTitle: 'Segnali di obbligo',
-    title: 'Mandatory signs',
-    totalQuizzes: 196,
-    progress: 74,
-  },
-  {
-    id: 5,
-    chapterNumber: 5,
-    italianTitle: 'Segnali di precedenza',
-    title: 'Right-of-way signs',
-    totalQuizzes: 168,
-    progress: 63,
-  },
-  {
-    id: 6,
-    chapterNumber: 6,
-    italianTitle: 'Segnaletica orizzontale',
-    title: 'Road markings',
-    totalQuizzes: 241,
-    progress: 42,
-  },
-  {
-    id: 7,
-    chapterNumber: 7,
-    italianTitle: 'Semafori e agenti del traffico',
-    title: 'Traffic lights & officers',
-    totalQuizzes: 130,
-    progress: null,
-  },
-];
 
 /* Colors taken straight from the mockup (progress bars + stat numbers) */
 const BAR_GREEN = '#12B76A';
@@ -201,17 +120,54 @@ export const TopicsScreen: React.FC = () => {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [topics, setTopics] = useState<TopicItem[]>([]);
+  const [totalChapters, setTotalChapters] = useState(0);
+  const [stats, setStats] = useState({ answered: 0, correctPercent: 0, toReview: 0 });
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadTopics = useCallback(async () => {
+    try {
+      const overview = await fetchTopicsOverview();
+      setTopics(overview.topics);
+      setTotalChapters(overview.totalChapters);
+      setStats({
+        answered: overview.answered,
+        correctPercent: overview.correctPercent,
+        toReview: overview.toReview,
+      });
+    } catch {
+      // Keep last loaded state on transient network failure.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadTopics();
+    }, [loadTopics]),
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await loadTopics();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadTopics]);
 
   const filteredTopics = useMemo(() => {
     const q = normalize(query);
-    if (!q) return TOPICS_DATA;
-    return TOPICS_DATA.filter(
+    if (!q) return topics;
+    return topics.filter(
       (t) =>
         normalize(t.italianTitle).includes(q) ||
         normalize(t.title).includes(q) ||
         String(t.chapterNumber) === q,
     );
-  }, [query]);
+  }, [query, topics]);
 
   const handleOpenChapter = useCallback(
     (item: TopicItem) => {
@@ -238,7 +194,7 @@ export const TopicsScreen: React.FC = () => {
         <View style={styles.headerText}>
           <Text style={[styles.screenTitle, { color: colors.textPrimary }]}>Topics</Text>
           <Text style={[styles.screenSubtitle, { color: colors.textMuted }]}>
-            Official ministerial program · {TOTAL_CHAPTERS} chapters
+            Official ministerial program · {totalChapters || topics.length} chapters
           </Text>
         </View>
 
@@ -289,19 +245,19 @@ export const TopicsScreen: React.FC = () => {
       {/* Overall stats */}
       <View style={[styles.statsCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <StatItem
-          value={OVERALL_STATS.answered.toLocaleString('en-US')}
+          value={stats.answered.toLocaleString('en-US')}
           label="answered"
           color={colors.textPrimary}
           muted={colors.textMuted}
         />
         <StatItem
-          value={`${OVERALL_STATS.correctPercent}%`}
+          value={`${stats.correctPercent}%`}
           label="correct"
           color={STAT_GREEN}
           muted={colors.textMuted}
         />
         <StatItem
-          value={String(OVERALL_STATS.toReview)}
+          value={String(stats.toReview)}
           label="to review"
           color={STAT_RED}
           muted={colors.textMuted}
@@ -312,11 +268,17 @@ export const TopicsScreen: React.FC = () => {
 
   const renderEmpty = () => (
     <View style={styles.empty}>
-      <Ionicons name="search-outline" size={32} color={colors.textMuted} />
-      <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>No chapters found</Text>
-      <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-        Try a different word or a chapter number.
-      </Text>
+      {loading ? (
+        <ActivityIndicator size="small" color={colors.primary} />
+      ) : (
+        <>
+          <Ionicons name="search-outline" size={32} color={colors.textMuted} />
+          <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>No chapters found</Text>
+          <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+            Try a different word or a chapter number.
+          </Text>
+        </>
+      )}
     </View>
   );
 
@@ -332,6 +294,9 @@ export const TopicsScreen: React.FC = () => {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.primary} />
+        }
       />
     </View>
   );

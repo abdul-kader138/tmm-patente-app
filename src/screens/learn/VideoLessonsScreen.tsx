@@ -1,22 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  TextInput,
+  RefreshControl,
+  ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path, Polygon, Rect, Circle } from 'react-native-svg';
-import { Search, Check, Download, Lock, ChevronRight } from 'lucide-react-native';
+import { Search, Check, Download, Lock, ChevronRight, X } from 'lucide-react-native';
 
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
 import { getHeaderTopInset } from '../../utils/safeArea';
+import { fetchVideoLessons, LessonStatus, VideoLessonItem } from '../../api/learnApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -115,59 +119,19 @@ const YieldSign: React.FC<{ width?: number; height?: number }> = ({
 /*  Data                                                                      */
 /* -------------------------------------------------------------------------- */
 
-type LessonStatus = 'watched' | 'downloaded' | 'locked';
-
-interface VideoLessonItem {
-  id: number;
-  lessonNumber: number;
-  title: string;
-  duration: string;
-  status: LessonStatus;
-  gradient: [string, string];
-  signType: 'danger' | 'yield';
-}
-
-const LESSON_ITEMS: VideoLessonItem[] = [
-  {
-    id: 10,
-    lessonNumber: 10,
-    title: 'Curves, slopes and narrow roads',
-    duration: '14:05',
-    status: 'watched',
-    gradient: ['#8E1F1C', '#CB2C20'],
-    signType: 'danger',
-  },
-  {
-    id: 11,
-    lessonNumber: 11,
-    title: 'Intersections and give way',
-    duration: '16:22',
-    status: 'downloaded',
-    gradient: ['#5E2A9E', '#7650DE'],
-    signType: 'yield',
-  },
-  {
-    id: 13,
-    lessonNumber: 13,
-    title: 'Roadworks and slippery road',
-    duration: '12:48',
-    status: 'locked',
-    gradient: ['#8A5006', '#E58C0A'],
-    signType: 'danger',
-  },
+const LESSON_GRADIENTS: [string, string][] = [
+  ['#8E1F1C', '#CB2C20'],
+  ['#5E2A9E', '#7650DE'],
+  ['#8A5006', '#E58C0A'],
+  ['#1E3A8F', '#2B55E8'],
 ];
 
 const STATUS_LABEL: Record<LessonStatus, string> = {
   watched: 'Watched',
   downloaded: 'Downloaded',
   locked: 'Full version',
+  available: 'Ready to watch',
 };
-
-const CATEGORIES = ['All', 'Signs', 'Right of way', 'Overtaking', 'Speed'];
-
-/* -------------------------------------------------------------------------- */
-/*  Screen                                                                    */
-/* -------------------------------------------------------------------------- */
 
 export const VideoLessonsScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
@@ -176,8 +140,60 @@ export const VideoLessonsScreen: React.FC = () => {
   const { isDark } = useTheme();
 
   const [activeCategory, setActiveCategory] = useState('All');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [lessons, setLessons] = useState<VideoLessonItem[]>([]);
+  const [categories, setCategories] = useState<string[]>(['All']);
+  const [featured, setFeatured] = useState<VideoLessonItem | null>(null);
+  const [totalCount, setTotalCount] = useState(0);
+  const [totalHoursLabel, setTotalHoursLabel] = useState('0 h');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   const colors = useMemo(() => palette(isDark), [isDark]);
+
+  const loadVideos = useCallback(async () => {
+    try {
+      const overview = await fetchVideoLessons();
+      setLessons(overview.lessons);
+      setCategories(overview.categories);
+      setFeatured(overview.featured);
+      setTotalCount(overview.totalCount);
+      setTotalHoursLabel(overview.totalHoursLabel);
+    } catch {
+      // Keep last known list on transient failure.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadVideos();
+    }, [loadVideos]),
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await loadVideos();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadVideos]);
+
+  const filteredLessons = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return lessons.filter((item) => {
+      const catMatch = activeCategory === 'All' || item.category === activeCategory;
+      const queryMatch =
+        !q ||
+        item.title.toLowerCase().includes(q) ||
+        item.chapterTitle.toLowerCase().includes(q) ||
+        String(item.lessonNumber) === q;
+      return catMatch && queryMatch;
+    });
+  }, [activeCategory, lessons, searchQuery]);
 
   // Mockup: title block starts ~4dp below the status bar
   const statusBarOffset = getHeaderTopInset(insets, 4);
@@ -195,6 +211,9 @@ export const VideoLessonsScreen: React.FC = () => {
           { paddingTop: statusBarOffset, paddingBottom: 40 },
         ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.accent} />
+        }
       >
         <View style={{ width: contentWidth }}>
           {/* ------------------------------ Header ------------------------------ */}
@@ -202,7 +221,7 @@ export const VideoLessonsScreen: React.FC = () => {
             <View style={styles.headerTitles}>
               <Text style={[styles.title, { color: colors.textPrimary }]}>Lessons</Text>
               <Text style={[styles.subtitle, { color: colors.textMuted }]}>
-                124 videos in Bangla · 31 h
+                {totalCount > 0 ? `${totalCount} videos · ${totalHoursLabel}` : 'Video lessons'}
               </Text>
             </View>
 
@@ -211,13 +230,50 @@ export const VideoLessonsScreen: React.FC = () => {
                 styles.searchButton,
                 { backgroundColor: colors.surface, borderColor: isDark ? colors.border : '#EEF1F7' },
               ]}
+              onPress={() => {
+                setSearchOpen((prev) => {
+                  if (prev) setSearchQuery('');
+                  return !prev;
+                });
+              }}
               activeOpacity={0.8}
               accessibilityRole="button"
               accessibilityLabel="Search video lessons"
             >
-              <Search size={18} color={colors.searchIcon} strokeWidth={2.2} />
+              {searchOpen ? (
+                <X size={18} color={colors.searchIcon} strokeWidth={2.2} />
+              ) : (
+                <Search size={18} color={colors.searchIcon} strokeWidth={2.2} />
+              )}
             </TouchableOpacity>
           </View>
+
+          {searchOpen && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                height: 42,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: colors.surface,
+                paddingHorizontal: 12,
+                marginBottom: 12,
+                gap: 8,
+              }}
+            >
+              <Search size={16} color={colors.textMuted} />
+              <TextInput
+                style={{ flex: 1, fontSize: 14, color: colors.textPrimary }}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Search lessons..."
+                placeholderTextColor={colors.textMuted}
+                autoFocus
+              />
+            </View>
+          )}
 
           {/* --------------------------- Category chips ------------------------- */}
           <ScrollView
@@ -226,7 +282,7 @@ export const VideoLessonsScreen: React.FC = () => {
             style={styles.categoryScroll}
             contentContainerStyle={styles.categoryContainer}
           >
-            {CATEGORIES.map((cat) => {
+            {categories.map((cat) => {
               const isActive = cat === activeCategory;
               return (
                 <TouchableOpacity
@@ -263,139 +319,145 @@ export const VideoLessonsScreen: React.FC = () => {
           </ScrollView>
 
           {/* ------------------------- Featured / hero card --------------------- */}
-          <TouchableOpacity
-            style={styles.featuredCard}
-            onPress={() =>
-              handleOpenLesson(12, 'Lesson 12 · Level crossings and how to approach them')
-            }
-            activeOpacity={0.9}
-            accessibilityRole="button"
-            accessibilityLabel="Featured lesson 12, Level crossings and how to approach them"
-          >
-            <LinearGradient
-              colors={['#1E3A8F', '#2B55E8']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.featuredThumbnail}
+          {featured && (
+            <TouchableOpacity
+              style={styles.featuredCard}
+              onPress={() =>
+                handleOpenLesson(featured.id, `Lesson ${featured.lessonNumber} · ${featured.title}`)
+              }
+              activeOpacity={0.9}
+              accessibilityRole="button"
+              accessibilityLabel={`Featured lesson ${featured.lessonNumber}, ${featured.title}`}
             >
-              {/* Perfect circle, clipped by the card (overflow: hidden) */}
-              <View style={styles.heroBackdropCircle} />
+              <LinearGradient
+                colors={['#1E3A8F', '#2B55E8']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.featuredThumbnail}
+              >
+                <View style={styles.heroBackdropCircle} />
 
-              {/* Play button */}
-              <View style={styles.heroPlayButton}>
-                <Svg width={10} height={12} viewBox="0 0 10 12" style={{ marginLeft: 2 }}>
-                  <Polygon points="1,1 9,6 1,11" fill="#111827" />
-                </Svg>
-              </View>
+                <View style={styles.heroPlayButton}>
+                  <Svg width={10} height={12} viewBox="0 0 10 12" style={{ marginLeft: 2 }}>
+                    <Polygon points="1,1 9,6 1,11" fill="#111827" />
+                  </Svg>
+                </View>
 
-              {/* Level crossing sign */}
-              <View style={styles.heroSignContainer}>
-                <LevelCrossingSign width={100} height={87.5} />
-              </View>
+                <View style={styles.heroSignContainer}>
+                  <LevelCrossingSign width={100} height={87.5} />
+                </View>
 
-              {/* Duration */}
-              <View style={styles.durationBadge}>
-                <Text style={styles.durationText}>18:40</Text>
-              </View>
+                <View style={styles.durationBadge}>
+                  <Text style={styles.durationText}>{featured.duration}</Text>
+                </View>
 
-              {/* Progress */}
-              <View style={styles.progressBarTrack}>
-                <View style={[styles.progressBarFill, { width: '34%' }]} />
-              </View>
-            </LinearGradient>
+                <View style={styles.progressBarTrack}>
+                  <View style={[styles.progressBarFill, { width: `${featured.progressPercent}%` }]} />
+                </View>
+              </LinearGradient>
 
-            <View style={styles.featuredMeta}>
-              <Text style={[styles.featuredTitle, { color: colors.textPrimary }]}>
-                Lesson 12 · Level crossings and how to approach them
-              </Text>
+              <View style={styles.featuredMeta}>
+                <Text style={[styles.featuredTitle, { color: colors.textPrimary }]}>
+                  Lesson {featured.lessonNumber} · {featured.title}
+                </Text>
 
-              <View style={styles.badgeRow}>
-                <View style={[styles.langBadge, { backgroundColor: colors.badgeBg }]}>
-                  <Text style={[styles.langBadgeText, { color: colors.badgeText }]}>
-                    Bangla
+                <View style={styles.badgeRow}>
+                  <View style={[styles.langBadge, { backgroundColor: colors.badgeBg }]}>
+                    <Text style={[styles.langBadgeText, { color: colors.badgeText }]}>
+                      {featured.language}
+                    </Text>
+                  </View>
+                  <Text style={[styles.linkedMetaText, { color: colors.textMuted }]}>
+                    {featured.linkedQuestionsCount > 0
+                      ? `${featured.linkedQuestionsCount} linked questions`
+                      : featured.chapterTitle}
                   </Text>
                 </View>
-                <Text style={[styles.linkedMetaText, { color: colors.textMuted }]}>
-                  6 min left · 24 linked questions
-                </Text>
               </View>
-            </View>
-          </TouchableOpacity>
+            </TouchableOpacity>
+          )}
 
-          {/* ------------------------------ Chapter ----------------------------- */}
+          {/* ------------------------------ Lessons List ----------------------------- */}
           <Text style={[styles.sectionHeader, { color: colors.textMuted }]}>
-            CHAPTER 2 · DANGER SIGNS
+            {activeCategory === 'All' ? 'VIDEO LESSONS' : activeCategory.toUpperCase()}
           </Text>
 
-          <View style={styles.listContainer}>
-            {LESSON_ITEMS.map((item) => (
-              <TouchableOpacity
-                key={item.id}
-                style={styles.lessonItemRow}
-                onPress={() =>
-                  handleOpenLesson(item.id, `Lesson ${item.lessonNumber} · ${item.title}`)
-                }
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel={`Lesson ${item.lessonNumber}, ${item.title}`}
-              >
-                {/* Thumbnail */}
-                <LinearGradient
-                  colors={item.gradient}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.itemThumbnail}
+          {loading ? (
+            <View style={{ paddingVertical: 32, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={colors.accent} />
+            </View>
+          ) : filteredLessons.length === 0 ? (
+            <View style={{ paddingVertical: 32, alignItems: 'center' }}>
+              <Text style={{ color: colors.textMuted, fontSize: 14 }}>No video lessons found.</Text>
+            </View>
+          ) : (
+            <View style={styles.listContainer}>
+              {filteredLessons.map((item, idx) => (
+                <TouchableOpacity
+                  key={item.id}
+                  style={styles.lessonItemRow}
+                  onPress={() =>
+                    handleOpenLesson(item.id, `Lesson ${item.lessonNumber} · ${item.title}`)
+                  }
+                  activeOpacity={0.85}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Lesson ${item.lessonNumber}, ${item.title}`}
                 >
-                  <View style={styles.itemThumbnailCurve} />
-
-                  <View style={styles.itemPlayCircle}>
-                    <Svg width={8} height={10} viewBox="0 0 8 10" style={{ marginLeft: 1.5 }}>
-                      <Polygon points="1,1 7,5 1,9" fill="#111827" />
-                    </Svg>
-                  </View>
-
-                  <View style={styles.itemSignContainer}>
-                    {item.signType === 'yield' ? <YieldSign /> : <DangerSign />}
-                  </View>
-                </LinearGradient>
-
-                {/* Text */}
-                <View style={styles.itemInfo}>
-                  <Text style={[styles.itemLessonTag, { color: colors.textMuted }]}>
-                    Lesson {item.lessonNumber}
-                  </Text>
-                  <Text
-                    style={[styles.itemTitle, { color: colors.textPrimary }]}
-                    numberOfLines={2}
+                  <LinearGradient
+                    colors={LESSON_GRADIENTS[idx % LESSON_GRADIENTS.length]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.itemThumbnail}
                   >
-                    {item.title}
-                  </Text>
-                  <Text style={[styles.itemMeta, { color: colors.textMuted }]}>
-                    {item.duration} · {STATUS_LABEL[item.status]}
-                  </Text>
-                </View>
+                    <View style={styles.itemThumbnailCurve} />
 
-                {/* Status icon */}
-                <View style={styles.itemActionContainer}>
-                  {item.status === 'watched' && (
-                    <View style={[styles.watchedIconCircle, { backgroundColor: colors.success }]}>
-                      <Check size={13} color="#FFFFFF" strokeWidth={3} />
+                    <View style={styles.itemPlayCircle}>
+                      <Svg width={8} height={10} viewBox="0 0 8 10" style={{ marginLeft: 1.5 }}>
+                        <Polygon points="1,1 7,5 1,9" fill="#111827" />
+                      </Svg>
                     </View>
-                  )}
-                  {item.status === 'downloaded' && (
-                    <View style={[styles.actionIconCircle, { backgroundColor: colors.actionBg }]}>
-                      <Download size={14} color={colors.downloadIcon} strokeWidth={2.2} />
+
+                    <View style={styles.itemSignContainer}>
+                      {idx % 2 === 1 ? <YieldSign /> : <DangerSign />}
                     </View>
-                  )}
-                  {item.status === 'locked' && (
-                    <View style={[styles.actionIconCircle, { backgroundColor: colors.actionBg }]}>
-                      <Lock size={13} color={colors.lockIcon} strokeWidth={2.2} />
-                    </View>
-                  )}
-                </View>
-              </TouchableOpacity>
-            ))}
-          </View>
+                  </LinearGradient>
+
+                  <View style={styles.itemInfo}>
+                    <Text style={[styles.itemLessonTag, { color: colors.textMuted }]}>
+                      Lesson {item.lessonNumber}
+                    </Text>
+                    <Text
+                      style={[styles.itemTitle, { color: colors.textPrimary }]}
+                      numberOfLines={2}
+                    >
+                      {item.title}
+                    </Text>
+                    <Text style={[styles.itemMeta, { color: colors.textMuted }]}>
+                      {item.duration} · {STATUS_LABEL[item.status]}
+                    </Text>
+                  </View>
+
+                  <View style={styles.itemActionContainer}>
+                    {item.status === 'watched' && (
+                      <View style={[styles.watchedIconCircle, { backgroundColor: colors.success }]}>
+                        <Check size={13} color="#FFFFFF" strokeWidth={3} />
+                      </View>
+                    )}
+                    {item.status === 'downloaded' && (
+                      <View style={[styles.actionIconCircle, { backgroundColor: colors.actionBg }]}>
+                        <Download size={14} color={colors.downloadIcon} strokeWidth={2.2} />
+                      </View>
+                    )}
+                    {item.status === 'locked' && (
+                      <View style={[styles.actionIconCircle, { backgroundColor: colors.actionBg }]}>
+                        <Lock size={13} color={colors.lockIcon} strokeWidth={2.2} />
+                      </View>
+                    )}
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
 
           {/* Practical Driving Entry */}
           <TouchableOpacity
