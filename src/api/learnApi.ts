@@ -402,7 +402,7 @@ export interface DictionaryWordItem {
   isAlwaysFalse?: boolean;
 }
 
-export async function fetchDictionaryTerms(): Promise<{
+export async function fetchDictionaryTerms(preferredLang = 'en'): Promise<{
   words: DictionaryWordItem[];
   totalCount: number;
 }> {
@@ -422,10 +422,35 @@ export async function fetchDictionaryTerms(): Promise<{
     const falseCount = toInt(w?.false_count ?? w?.falso_count, 0);
     const totalQuizzes = toInt(w?.total_quizzes ?? w?.questions_count, trueCount + falseCount);
 
+    const translations: any[] = Array.isArray(w?.translations) ? w.translations : [];
+    const findLang = (code: string) =>
+      translations.find((t) => t?.lang_code === code)?.body;
+
+    const italianText =
+      w?.headword ||
+      w?.word_it ||
+      w?.term_it ||
+      findLang('it') ||
+      w?.body ||
+      w?.word ||
+      w?.title ||
+      '';
+
+    const translatedText =
+      findLang(preferredLang) ||
+      findLang('bn') ||
+      findLang('en') ||
+      w?.translation_en ||
+      w?.meaning_en ||
+      w?.translation_bn ||
+      w?.definition ||
+      w?.english ||
+      '';
+
     return {
       id: toInt(w?.id, idx + 1),
-      wordItalian: String(w?.word_it || w?.term_it || w?.italian || w?.word || w?.title || '').toUpperCase(),
-      wordEnglish: String(w?.translation_en || w?.meaning_en || w?.translation_bn || w?.definition || w?.english || ''),
+      wordItalian: String(italianText).toUpperCase(),
+      wordEnglish: String(translatedText),
       totalQuizzes,
       trueCount,
       falseCount,

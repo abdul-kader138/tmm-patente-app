@@ -9,6 +9,7 @@ import {
   StatusBar,
   ActivityIndicator,
   RefreshControl,
+  Image,
   useWindowDimensions,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react-native';
 
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 import { getHeaderTopInset } from '../../utils/safeArea';
 import { WordSheetModal } from '../quiz/WordSheetModal';
 import {
@@ -187,6 +189,7 @@ export const DictionaryScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { isDark } = useTheme();
+  const { selectedLang } = useAuth();
 
   const [words, setWords] = useState<DictionaryWord[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -202,7 +205,7 @@ export const DictionaryScreen: React.FC = () => {
 
   const loadTerms = useCallback(async () => {
     try {
-      const res = await fetchDictionaryTerms();
+      const res = await fetchDictionaryTerms(selectedLang || 'en');
       setWords(res.words);
       setTotalCount(res.totalCount);
     } catch {
@@ -210,7 +213,7 @@ export const DictionaryScreen: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedLang]);
 
   useFocusEffect(
     useCallback(() => {
@@ -421,7 +424,17 @@ export const DictionaryScreen: React.FC = () => {
               accessibilityLabel={`${item.wordItalian}, ${item.wordEnglish}`}
             >
               {/* Left Thumbnail */}
-              <WordThumbnail type={item.thumbnailType} bg={colors.thumbBg} />
+              {item.imageUrl ? (
+                <View style={[styles.thumbBox, { backgroundColor: colors.thumbBg }]}>
+                  <Image
+                    source={{ uri: item.imageUrl }}
+                    style={{ width: 52, height: 52, borderRadius: 10 }}
+                    resizeMode="contain"
+                  />
+                </View>
+              ) : (
+                <WordThumbnail type={item.thumbnailType} bg={colors.thumbBg} />
+              )}
 
               {/* Center Details */}
               <View style={styles.wordBody}>
