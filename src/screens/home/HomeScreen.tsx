@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -6,14 +6,17 @@ import {
   ScrollView,
   TouchableOpacity,
   Image,
+  RefreshControl,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { LinearGradient } from 'expo-linear-gradient';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { fetchHomeDashboard, HomeDashboardData } from '../../api/homeApi';
 import { getHeaderTopInset } from '../../utils/safeArea';
 import Svg, { Rect, Polygon } from 'react-native-svg';
 import {
@@ -45,11 +48,93 @@ const LessonsVideoIcon: React.FC<{ color: string; size?: number }> = ({ color, s
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
+function getTimeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function getInitials(firstName?: string | null, lastName?: string | null, fullName?: string | null, email?: string | null): string {
+  const f = firstName?.trim();
+  const l = lastName?.trim();
+  if (f && l) return `${f[0]}${l[0]}`.toUpperCase();
+  if (f) return f.slice(0, 2).toUpperCase();
+  if (fullName?.trim()) {
+    const parts = fullName.trim().split(/\s+/);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  if (email?.trim()) return email.trim().slice(0, 2).toUpperCase();
+  return 'TP';
+}
+
+const DEFAULT_DASHBOARD: HomeDashboardData = {
+  streakDays: 0,
+  readinessPercent: 0,
+  readinessTitle: 'Start your preparation',
+  readinessSubtitle: 'Take a practice quiz or exam simulation',
+  videosCount: null,
+  topicsCount: null,
+  dictionaryCount: null,
+  signsCount: null,
+  eClassLive: false,
+  eClassSubtitle: 'Live classes',
+  latestLearning: null,
+  unreadSupportCount: 0,
+  supportSubtitle: 'Ask our teachers anytime',
+};
+
 export const HomeScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { isDark } = useTheme();
+  const { user, refreshSession } = useAuth();
+
+  const [dashboard, setDashboard] = useState<HomeDashboardData>(DEFAULT_DASHBOARD);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadDashboard = useCallback(async () => {
+    try {
+      const data = await fetchHomeDashboard();
+      setDashboard(data);
+    } catch {
+      // Keep last known dashboard state on transient network failure.
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadDashboard();
+    }, [loadDashboard]),
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([refreshSession(), loadDashboard()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refreshSession, loadDashboard]);
+
+  const displayName =
+    user?.first_name?.trim() ||
+    user?.name?.trim().split(/\s+/)[0] ||
+    user?.email?.split('@')[0] ||
+    'Learner';
+  const initials = getInitials(user?.first_name, user?.last_name, user?.name, user?.email);
+  const greeting = getTimeGreeting();
+
+  const videosLabel =
+    dashboard.videosCount !== null ? `${dashboard.videosCount.toLocaleString()} videos` : 'Video lessons';
+  const topicsLabel =
+    dashboard.topicsCount !== null ? `${dashboard.topicsCount.toLocaleString()} chapters` : 'Study topics';
+  const dictionaryLabel =
+    dashboard.dictionaryCount !== null ? `${dashboard.dictionaryCount.toLocaleString()} words` : 'Key terms';
+  const signsLabel =
+    dashboard.signsCount !== null ? `${dashboard.signsCount.toLocaleString()} signs` : 'Road signs';
 
   const statusBarOffset = getHeaderTopInset(insets, 16);
 
@@ -67,6 +152,13 @@ export const HomeScreen: React.FC = () => {
           },
         ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={isDark ? '#5B7CFF' : '#2D5BFF'}
+          />
+        }
       >
         <View style={[styles.mainContent, { width: contentWidth }]}>
           {/* Top Header */}
@@ -82,14 +174,18 @@ export const HomeScreen: React.FC = () => {
                 accessibilityRole="button"
                 accessibilityLabel="Go to profile"
               >
-                <Text
-                  style={[
-                    styles.avatarText,
-                    { color: isDark ? '#5B7CFF' : '#2D5BFF' },
-                  ]}
-                >
-                  RU
-                </Text>
+                {user?.avatar_url ? (
+                  <Image source={{ uri: user.avatar_url }} style={styles.avatarImage} />
+                ) : (
+                  <Text
+                    style={[
+                      styles.avatarText,
+                      { color: isDark ? '#5B7CFF' : '#2D5BFF' },
+                    ]}
+                  >
+                    {initials}
+                  </Text>
+                )}
               </TouchableOpacity>
               <View>
                 <Text
@@ -98,15 +194,16 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#8E95A5' : '#64748B' },
                   ]}
                 >
-                  Good evening
+                  {greeting}
                 </Text>
                 <Text
                   style={[
                     styles.userName,
                     { color: isDark ? '#FFFFFF' : '#101828' },
                   ]}
+                  numberOfLines={1}
                 >
-                  Rahim
+                  {displayName}
                 </Text>
               </View>
             </View>
@@ -126,7 +223,7 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#FFFFFF' : '#101828' },
                   ]}
                 >
-                  12
+                  {dashboard.streakDays}
                 </Text>
               </View>
 
@@ -149,14 +246,16 @@ export const HomeScreen: React.FC = () => {
                   color={isDark ? '#FFFFFF' : '#101828'}
                   strokeWidth={2}
                 />
-                <View
-                  style={[
-                    styles.badgeDot,
-                    {
-                      borderColor: isDark ? '#131A2A' : '#FFFFFF',
-                    },
-                  ]}
-                />
+                {dashboard.unreadSupportCount > 0 && (
+                  <View
+                    style={[
+                      styles.badgeDot,
+                      {
+                        borderColor: isDark ? '#131A2A' : '#FFFFFF',
+                      },
+                    ]}
+                  />
+                )}
               </TouchableOpacity>
             </View>
           </View>
@@ -180,10 +279,8 @@ export const HomeScreen: React.FC = () => {
                 accessibilityLabel="View exam readiness progress"
               >
                 <Text style={styles.heroTag}>EXAM READINESS</Text>
-                <Text style={styles.heroTitle}>On track to pass</Text>
-                <Text style={styles.heroSub}>
-                  Theory exam in 18 days · 5 of 7 simulations passed
-                </Text>
+                <Text style={styles.heroTitle}>{dashboard.readinessTitle}</Text>
+                <Text style={styles.heroSub}>{dashboard.readinessSubtitle}</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -206,7 +303,7 @@ export const HomeScreen: React.FC = () => {
               accessibilityLabel="View progress statistics"
             >
               <CircularGauge
-                value={78}
+                value={dashboard.readinessPercent}
                 size={92}
                 strokeWidth={7}
                 trackColor="rgba(255, 255, 255, 0.20)"
@@ -262,7 +359,7 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#8E95A5' : '#64748B' },
                   ]}
                 >
-                  124 videos
+                  {videosLabel}
                 </Text>
               </TouchableOpacity>
 
@@ -304,7 +401,7 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#8E95A5' : '#64748B' },
                   ]}
                 >
-                  25 chapters
+                  {topicsLabel}
                 </Text>
               </TouchableOpacity>
 
@@ -387,7 +484,7 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#8E95A5' : '#64748B' },
                   ]}
                 >
-                  1,900 words
+                  {dictionaryLabel}
                 </Text>
               </TouchableOpacity>
 
@@ -416,9 +513,11 @@ export const HomeScreen: React.FC = () => {
                   >
                     <Users size={20} color="#EF4444" strokeWidth={2} />
                   </View>
-                  <View style={styles.liveTag}>
-                    <Text style={styles.liveTagText}>LIVE</Text>
-                  </View>
+                  {dashboard.eClassLive && (
+                    <View style={styles.liveTag}>
+                      <Text style={styles.liveTagText}>LIVE</Text>
+                    </View>
+                  )}
                 </View>
                 <Text
                   style={[
@@ -434,7 +533,7 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#8E95A5' : '#64748B' },
                   ]}
                 >
-                  Live 20:30
+                  {dashboard.eClassSubtitle}
                 </Text>
               </TouchableOpacity>
 
@@ -480,7 +579,7 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#8E95A5' : '#64748B' },
                   ]}
                 >
-                  400+ signs
+                  {signsLabel}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -517,7 +616,7 @@ export const HomeScreen: React.FC = () => {
                   { color: isDark ? '#8E95A5' : '#64748B' },
                 ]}
               >
-                CONTINUE · STUDY MODE
+                {dashboard.latestLearning?.tag || 'START · STUDY MODE'}
               </Text>
               <Text
                 style={[
@@ -526,7 +625,7 @@ export const HomeScreen: React.FC = () => {
                 ]}
                 numberOfLines={1}
               >
-                Definizioni stradali: la strada
+                {dashboard.latestLearning?.title || 'Start your first study topic'}
               </Text>
               <View style={styles.progressRow}>
                 <View
@@ -540,7 +639,7 @@ export const HomeScreen: React.FC = () => {
                       styles.progressBarFill,
                       {
                         backgroundColor: isDark ? '#5B7CFF' : '#2D5BFF',
-                        width: '60%',
+                        width: `${dashboard.latestLearning?.percent ?? 0}%`,
                       },
                     ]}
                   />
@@ -551,7 +650,9 @@ export const HomeScreen: React.FC = () => {
                     { color: isDark ? '#8E95A5' : '#64748B' },
                   ]}
                 >
-                  6 / 10
+                  {dashboard.latestLearning
+                    ? `${dashboard.latestLearning.completed} / ${dashboard.latestLearning.total}`
+                    : '0 / 10'}
                 </Text>
               </View>
             </View>
@@ -622,9 +723,11 @@ export const HomeScreen: React.FC = () => {
                 >
                   <Headphones size={20} color="#10B981" strokeWidth={2} />
                 </View>
-                <View style={styles.badgeNumber}>
-                  <Text style={styles.badgeNumberText}>2</Text>
-                </View>
+                {dashboard.unreadSupportCount > 0 && (
+                  <View style={styles.badgeNumber}>
+                    <Text style={styles.badgeNumberText}>{dashboard.unreadSupportCount}</Text>
+                  </View>
+                )}
               </View>
               <Text
                 style={[
@@ -640,7 +743,7 @@ export const HomeScreen: React.FC = () => {
                   { color: isDark ? '#8E95A5' : '#64748B' },
                 ]}
               >
-                Teacher replied · 2 new
+                {dashboard.supportSubtitle}
               </Text>
             </TouchableOpacity>
           </View>
@@ -679,6 +782,12 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
   },
   avatarText: {
     fontSize: 16,
