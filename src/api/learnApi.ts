@@ -1,4 +1,4 @@
-import { api } from './client';
+import { api, BASE_API_URL } from './client';
 
 export interface TopicItem {
   id: number;
@@ -134,6 +134,27 @@ export async function fetchTopicsOverview(): Promise<TopicsOverview> {
   };
 }
 
+function resolveVideoUrl(v: any): string | null {
+  const raw =
+    v?.video_url ||
+    v?.stream_url ||
+    v?.embed_url ||
+    v?.youtube_url ||
+    v?.file_url ||
+    v?.url ||
+    null;
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+    if (trimmed.startsWith('/')) return `${BASE_API_URL}${trimmed}`;
+    return trimmed;
+  }
+  if (typeof v?.youtube_id === 'string' && v.youtube_id.trim()) {
+    return `https://www.youtube.com/watch?v=${v.youtube_id.trim()}`;
+  }
+  return null;
+}
+
 export async function fetchVideoLessons(): Promise<VideosOverview> {
   const res = await api.get<any>('/api/v1/videos', { timeoutMs: 10000 });
   const rawList = unwrapArray(res);
@@ -159,7 +180,7 @@ export async function fetchVideoLessons(): Promise<VideosOverview> {
       status,
       progressPercent: Math.max(0, Math.min(100, toInt(v?.progress_percentage ?? v?.progress, isWatched ? 100 : 0))),
       linkedQuestionsCount: toInt(v?.linked_questions_count ?? v?.questions_count, 0),
-      videoUrl: v?.video_url || v?.stream_url || v?.url || null,
+      videoUrl: resolveVideoUrl(v),
       thumbnailUrl: v?.thumbnail_url || v?.thumbnail || null,
     };
   });
@@ -326,7 +347,7 @@ export async function fetchVideoDetail(videoId: number): Promise<VideoLessonDeta
     language: v?.language_label || (v?.language === 'bn' ? 'Bangla' : v?.language === 'it' ? 'Italian' : 'Bangla'),
     instructorName: v?.instructor?.name || v?.instructor_name || 'TMM Instructor',
     instructorRole: v?.instructor?.role || v?.instructor_role || 'Patente B Instructor',
-    videoUrl: v?.video_url || v?.stream_url || v?.url || null,
+    videoUrl: resolveVideoUrl(v),
     linkedQuestionsCount: toInt(v?.linked_questions_count ?? v?.questions_count, 0),
     topicId: v?.topic_id ?? v?.topic?.id,
     chapters: rawChapters.map((c: any, i: number) => ({

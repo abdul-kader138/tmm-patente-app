@@ -142,18 +142,44 @@ function extractYouTubeId(url: string): string | null {
   return match ? match[1] : null;
 }
 
-function getPlayerSource(url: string): { uri: string } | { html: string } {
+function getPlayerSource(
+  url: string,
+): { uri: string; headers?: Record<string, string> } | { html: string; baseUrl: string } {
   const ytId = extractYouTubeId(url);
   if (ytId) {
+    const embedUrl = `https://www.youtube.com/embed/${ytId}?enablejsapi=1&autoplay=1&playsinline=1&rel=0&modestbranding=1&controls=1&origin=https://v1.tmmbanglapatente.it`;
     return {
-      uri: `https://www.youtube.com/embed/${ytId}?autoplay=1&playsinline=1&rel=0&modestbranding=1`,
+      html: `<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
+  <meta name="referrer" content="always">
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box;}
+    html,body{width:100vw;height:100vh;background:#000;overflow:hidden;}
+    iframe{position:absolute;top:0;left:0;width:100vw;height:100vh;border:0;}
+  </style>
+  <script src="https://www.youtube.com/iframe_api"></script>
+</head>
+<body>
+  <iframe
+    id="player_yt"
+    src="${embedUrl}"
+    frameborder="0"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+    allowfullscreen
+  ></iframe>
+</body>
+</html>`,
+      baseUrl: 'https://v1.tmmbanglapatente.it',
     };
   }
   const lower = url.toLowerCase();
   if (lower.includes('.mp4') || lower.includes('.m3u8') || lower.includes('.webm')) {
     const safeUrl = url.replace(/"/g, '&quot;');
     return {
-      html: `<!DOCTYPE html><html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;"><video src="${safeUrl}" controls autoplay playsinline style="width:100%;height:100%;object-fit:contain;"></video></body></html>`,
+      html: `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"></head><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;"><video src="${safeUrl}" controls autoplay playsinline style="width:100%;height:100%;object-fit:contain;"></video></body></html>`,
+      baseUrl: 'https://v1.tmmbanglapatente.it',
     };
   }
   return { uri: url };
@@ -236,11 +262,21 @@ export const LessonPlayerScreen: React.FC = () => {
             <WebView
               source={playerSource}
               style={{ flex: 1, backgroundColor: '#000000' }}
+              originWhitelist={['*']}
               allowsInlineMediaPlayback
               allowsFullscreenVideo
               mediaPlaybackRequiresUserAction={false}
               javaScriptEnabled
               domStorageEnabled
+              mixedContentMode="always"
+              androidLayerType="hardware"
+              setSupportMultipleWindows={false}
+              javaScriptCanOpenWindowsAutomatically={false}
+              userAgent="Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+              onError={() => {
+                setIsPlaying(false);
+                showInfo('Could not play this video stream in-app.', 'Playback Error');
+              }}
             />
             <TouchableOpacity
               style={{
