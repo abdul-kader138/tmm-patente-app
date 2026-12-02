@@ -6,10 +6,10 @@ import {
   TouchableOpacity,
   ScrollView,
   StatusBar,
-  Linking,
   ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
+import { WebView } from 'react-native-webview';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -135,6 +135,30 @@ const PracticeIcon: React.FC<{ color: string }> = ({ color }) => (
 /*  Screen                                                                    */
 /* -------------------------------------------------------------------------- */
 
+function extractYouTubeId(url: string): string | null {
+  const match = url.match(
+    /(?:youtube\.com\/(?:watch\?.*v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/,
+  );
+  return match ? match[1] : null;
+}
+
+function getPlayerSource(url: string): { uri: string } | { html: string } {
+  const ytId = extractYouTubeId(url);
+  if (ytId) {
+    return {
+      uri: `https://www.youtube.com/embed/${ytId}?autoplay=1&playsinline=1&rel=0&modestbranding=1`,
+    };
+  }
+  const lower = url.toLowerCase();
+  if (lower.includes('.mp4') || lower.includes('.m3u8') || lower.includes('.webm')) {
+    const safeUrl = url.replace(/"/g, '&quot;');
+    return {
+      html: `<!DOCTYPE html><html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;"><video src="${safeUrl}" controls autoplay playsinline style="width:100%;height:100%;object-fit:contain;"></video></body></html>`,
+    };
+  }
+  return { uri: url };
+}
+
 export const LessonPlayerScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const route = useRoute<LessonPlayerRoute>();
@@ -183,14 +207,18 @@ export const LessonPlayerScreen: React.FC = () => {
     setSpeed(SPEEDS[next]);
   };
 
-  const handleTogglePlay = async () => {
+  const handleTogglePlay = () => {
     if (detail?.videoUrl) {
       setIsPlaying((p) => !p);
-      await Linking.openURL(detail.videoUrl);
     } else {
       showInfo('Video stream URL is not available yet for this lesson.', 'Video Player');
     }
   };
+
+  const playerSource = useMemo(
+    () => (detail?.videoUrl ? getPlayerSource(detail.videoUrl) : null),
+    [detail?.videoUrl],
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
@@ -203,7 +231,38 @@ export const LessonPlayerScreen: React.FC = () => {
         end={{ x: 0, y: 1 }}
         style={{ paddingTop: topInset }}
       >
-        <View style={{ height: VIDEO_BODY_HEIGHT }}>
+        {isPlaying && playerSource ? (
+          <View style={{ height: VIDEO_BODY_HEIGHT, backgroundColor: '#000000' }}>
+            <WebView
+              source={playerSource}
+              style={{ flex: 1, backgroundColor: '#000000' }}
+              allowsInlineMediaPlayback
+              allowsFullscreenVideo
+              mediaPlaybackRequiresUserAction={false}
+              javaScriptEnabled
+              domStorageEnabled
+            />
+            <TouchableOpacity
+              style={{
+                position: 'absolute',
+                top: 10,
+                left: 12,
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+                backgroundColor: 'rgba(10, 15, 30, 0.72)',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              onPress={() => navigation.goBack()}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+            >
+              <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2} />
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={{ height: VIDEO_BODY_HEIGHT }}>
           {/* Top bar */}
           <View style={styles.topBar}>
             <TouchableOpacity
@@ -305,6 +364,7 @@ export const LessonPlayerScreen: React.FC = () => {
             </View>
           </View>
         </View>
+        )}
       </LinearGradient>
 
       {/* ============================== Content ============================== */}
