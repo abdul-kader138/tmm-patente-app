@@ -155,6 +155,31 @@ function resolveVideoUrl(v: any): string | null {
   return null;
 }
 
+function resolveThumbnailUrl(v: any, videoUrl: string | null): string | null {
+  const raw =
+    v?.thumbnail_url ||
+    v?.thumbnail ||
+    v?.poster_url ||
+    v?.road_sign?.image_url ||
+    v?.sign?.image_url ||
+    null;
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+    if (trimmed.startsWith('/')) return `${BASE_API_URL}${trimmed}`;
+    return trimmed;
+  }
+  if (videoUrl) {
+    const ytMatch = videoUrl.match(
+      /(?:youtube\.com\/(?:watch\?.*v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/,
+    );
+    if (ytMatch) {
+      return `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+    }
+  }
+  return null;
+}
+
 export async function fetchVideoLessons(): Promise<VideosOverview> {
   const res = await api.get<any>('/api/v1/videos', { timeoutMs: 10000 });
   const rawList = unwrapArray(res);
@@ -168,6 +193,7 @@ export async function fetchVideoLessons(): Promise<VideosOverview> {
     const category =
       v?.category?.name || v?.category_name || v?.topic?.title || v?.category || 'General';
 
+    const resolvedVideoUrl = resolveVideoUrl(v);
     return {
       id: toInt(v?.id, idx + 1),
       lessonNumber: toInt(v?.lesson_number ?? v?.order ?? v?.number, idx + 1),
@@ -180,8 +206,8 @@ export async function fetchVideoLessons(): Promise<VideosOverview> {
       status,
       progressPercent: Math.max(0, Math.min(100, toInt(v?.progress_percentage ?? v?.progress, isWatched ? 100 : 0))),
       linkedQuestionsCount: toInt(v?.linked_questions_count ?? v?.questions_count, 0),
-      videoUrl: resolveVideoUrl(v),
-      thumbnailUrl: v?.thumbnail_url || v?.thumbnail || null,
+      videoUrl: resolvedVideoUrl,
+      thumbnailUrl: resolveThumbnailUrl(v, resolvedVideoUrl),
     };
   });
 
