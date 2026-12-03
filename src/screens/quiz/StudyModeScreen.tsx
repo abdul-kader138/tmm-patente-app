@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   StyleSheet,
@@ -10,15 +11,18 @@ import {
   GestureResponderEvent,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Speech from 'expo-speech';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { fetchTopicQuestions } from '../../api/quizApi';
 import { WordSheetModal, WordEntry } from './WordSheetModal';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
+type StudyRoute = RouteProp<RootStackParamList, 'StudyMode'>;
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 
 /* ------------------------------------------------------------------ */
@@ -358,21 +362,55 @@ const QuestionCard = memo((p: QuestionCardProps) => {
 
 export const StudyModeScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
+  const route = useRoute<StudyRoute>();
   const { colors } = useTheme();
+  const { selectedLang } = useAuth();
 
+  const paramTopicId = route.params?.topicId;
+  const paramTitle = route.params?.title;
+
+  const [questions, setQuestions] = useState<StudyQuestion[]>([]);
+  const [loading, setLoading] = useState(true);
   const [showAnswers, setShowAnswers] = useState(true);
   const [langMode, setLangMode] = useState<'IT' | 'EN'>('IT');
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedWord, setSelectedWord] = useState('');
 
-  // Initial values mirror the design snapshot (card #1 expanded + bookmarked).
-  const [translationOpen, setTranslationOpen] = useState<Record<number, boolean>>({ 1: true });
-  const [activeAudioId, setActiveAudioId] = useState<number | null>(1);
-  const [bookmarks, setBookmarks] = useState<Record<number, boolean>>({ 1: true });
+  const [translationOpen, setTranslationOpen] = useState<Record<number, boolean>>({});
+  const [activeAudioId, setActiveAudioId] = useState<number | null>(null);
+  const [bookmarks, setBookmarks] = useState<Record<number, boolean>>({});
   const [speakingId, setSpeakingId] = useState<number | null>(null);
   const speakingRef = useRef<number | null>(null);
 
-  useEffect(() => () => void Speech.stop(), []);
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const res = await fetchTopicQuestions(paramTopicId, selectedLang || 'en');
+        if (!mounted) return;
+        const mapped: StudyQuestion[] = res.questions.map((q, idx) => ({
+          id: q.id,
+          number: idx + 1,
+          segments: [{ text: q.italian }],
+          translation: q.translation,
+          answer: q.answer,
+          audioDurationSec: 30,
+        }));
+        setQuestions(mapped);
+        if (mapped[0]) {
+          setTranslationOpen({ [mapped[0].id]: true });
+        }
+      } catch {
+        // Keep empty state on transient error
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    })();
+    return () => {
+      mounted = false;
+      void Speech.stop();
+    };
+  }, [paramTopicId, selectedLang]);
 
   const setSpeaking = (id: number | null) => {
     speakingRef.current = id;
@@ -406,7 +444,7 @@ export const StudyModeScreen: React.FC = () => {
       setSpeaking(null);
       return;
     }
-    const q = STUDY_QUESTIONS.find((x) => x.id === id);
+    const q = questions.find((x) => x.id === id);
     if (!q) return;
     Speech.stop();
     setSpeaking(id);
@@ -414,7 +452,7 @@ export const StudyModeScreen: React.FC = () => {
       if (speakingRef.current === id) setSpeaking(null);
     };
     Speech.speak(getPlainText(q), { language: 'it-IT', onDone: clear, onStopped: clear, onError: clear });
-  }, []);
+  }, [questions]);
 
   const handleEdit = useCallback((_id: number) => {
     // TODO: open note editor (no spec yet)
@@ -439,9 +477,11 @@ export const StudyModeScreen: React.FC = () => {
         </TouchableOpacity>
 
         <View style={styles.headerCenter}>
-          <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>La strada</Text>
+          <Text style={[styles.headerTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+            {paramTitle || 'Study Mode'}
+          </Text>
           <Text style={[styles.headerSubtitle, { color: colors.textMuted }]}>
-            Study mode · {TOTAL_QUESTIONS} questions
+            Study mode · {questions.length} questions
           </Text>
         </View>
 
@@ -490,8 +530,17 @@ export const StudyModeScreen: React.FC = () => {
 
       {/* Questions */}
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {STUDY_QUESTIONS.map((q) => (
-          <QuestionCard
+        {loading ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={colors.primary} />
+          </View>
+        ) : questions.length === 0 ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+            <Text style={{ color: colors.textMuted, fontSize: 14 }}>No questions found for this topic.</Text>
+          </View>
+        ) : (
+          questions.map((q) => (
+            <QuestionCard
             key={q.id}
             q={q}
             langMode={langMode}
@@ -508,7 +557,8 @@ export const StudyModeScreen: React.FC = () => {
             onEdit={handleEdit}
             onAsk={handleAsk}
           />
-        ))}
+          ))
+        )}
       </ScrollView>
 
       <WordSheetModal

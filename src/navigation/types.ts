@@ -26,7 +26,7 @@ export type RootStackParamList = {
   StudyMode: { topicId?: number; title?: string } | undefined;
   QuizQuestion: { topicId?: number; mode?: 'study' | 'practice' } | undefined;
   ExamSimulation: undefined;
-  ExamResult: { examId?: number; score?: number; passed?: boolean } | undefined;
+  ExamResult: { examId?: number; score?: number; passed?: boolean; result?: any } | undefined;
   Review: undefined;
   TeacherChat: undefined;
   SupportChat: undefined;

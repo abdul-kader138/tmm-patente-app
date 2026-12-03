@@ -1,9 +1,10 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert,
+  ActivityIndicator,
   Animated,
   BackHandler,
   Easing,
+  Image,
   LayoutChangeEvent,
   ScrollView,
   StyleSheet,
@@ -12,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import Svg, { Polygon, Rect } from 'react-native-svg';
@@ -21,9 +22,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import { ApiQuizQuestion, fetchTopicQuestions, submitDeckAnswer } from '../../api/quizApi';
 import { WordSheetModal, WordEntry } from './WordSheetModal';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
+type QuizRoute = RouteProp<RootStackParamList, 'QuizQuestion'>;
 
 /* -------------------------------------------------------------------------- */
 /* Types & data                                                               */
@@ -413,15 +418,22 @@ const FeedbackSheet = memo(
 
 export const QuizQuestionScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
+  const route = useRoute<QuizRoute>();
   const { isDark } = useTheme();
+  const { selectedLang } = useAuth();
+  const { showConfirm, showError, showWarning } = useToast();
   const insets = useSafeAreaInsets();
   const c = getPalette(isDark);
 
   const scrollRef = useRef<any>(null);
+  const paramTopicId = route.params?.topicId;
 
   // Session
-  const [index, setIndex] = useState(START_INDEX);
-  const [results, setResults] = useState<Result[]>(INITIAL_RESULTS);
+  const [resolvedTopicId, setResolvedTopicId] = useState(paramTopicId ?? 1);
+  const [questions, setQuestions] = useState<ApiQuizQuestion[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [index, setIndex] = useState(0);
+  const [results, setResults] = useState<Result[]>([]);
   const [selected, setSelected] = useState<Answer | null>(null);
 
   // Timer
@@ -440,12 +452,35 @@ export const QuizQuestionScreen: React.FC = () => {
 
   const [sheetHeight, setSheetHeight] = useState(0);
 
-  const question = QUESTIONS_BY_INDEX[index];
-  const isLast = !QUESTIONS_BY_INDEX[index + 1];
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const res = await fetchTopicQuestions(paramTopicId, selectedLang || 'en');
+        if (!mounted) return;
+        setResolvedTopicId(res.topicId);
+        setQuestions(res.questions);
+        setResults(Array.from({ length: res.questions.length }, () => null));
+        endAtRef.current = Date.now() + INITIAL_SECONDS * 1000;
+      } catch (err: any) {
+        if (!mounted) return;
+        showError(err?.message || 'Could not load quiz questions.', 'Quiz Error');
+        if (navigation.canGoBack()) navigation.goBack();
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [navigation, paramTopicId, selectedLang, showError]);
+
+  const totalCount = questions.length;
+  const question = questions[index];
+  const isLast = index >= totalCount - 1;
   const answered = selected !== null;
-  const isCorrect = selected === question.answer;
-  const isBookmarked = bookmarkedIds.includes(question.id);
-  const SignComponent = question.signId ? SIGN_COMPONENTS[question.signId] : null;
+  const isCorrect = !!question && selected === question.answer;
+  const isBookmarked = !!question && bookmarkedIds.includes(question.id);
 
   /* ---- navigation ---- */
 
@@ -456,11 +491,14 @@ export const QuizQuestionScreen: React.FC = () => {
   }, [navigation]);
 
   const handleClose = useCallback(() => {
-    Alert.alert('Leave quiz?', 'Your progress in this session will be lost.', [
-      { text: 'Keep going', style: 'cancel' },
-      { text: 'Leave', style: 'destructive', onPress: leave },
-    ]);
-  }, [leave]);
+    showConfirm({
+      title: 'Leave quiz?',
+      message: 'Your progress in this session will be lost.',
+      confirmText: 'Leave',
+      cancelText: 'Keep going',
+      onConfirm: leave,
+    });
+  }, [leave, showConfirm]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -473,22 +511,22 @@ export const QuizQuestionScreen: React.FC = () => {
   /* ---- countdown (deadline based, so it stays accurate after backgrounding) ---- */
 
   useEffect(() => {
+    if (loading || totalCount === 0) return;
     const id = setInterval(() => {
       const left = Math.max(0, Math.ceil((endAtRef.current - Date.now()) / 1000));
       setSecondsLeft(left);
       if (left === 0) clearInterval(id);
     }, 250);
     return () => clearInterval(id);
-  }, []);
+  }, [loading, totalCount]);
 
   useEffect(() => {
-    if (secondsLeft > 0 || timeUpShownRef.current) return;
+    if (loading || totalCount === 0 || secondsLeft > 0 || timeUpShownRef.current) return;
     timeUpShownRef.current = true;
     Speech.stop();
-    Alert.alert('Time is up', 'Your quiz time has ended.', [{ text: 'OK', onPress: leave }], {
-      cancelable: false,
-    });
-  }, [secondsLeft, leave]);
+    showWarning('Your quiz time has ended.', 'Time is up');
+    leave();
+  }, [loading, totalCount, secondsLeft, leave, showWarning]);
 
   /* ---- bookmarks ---- */
 
@@ -504,6 +542,7 @@ export const QuizQuestionScreen: React.FC = () => {
   }, []);
 
   const handleToggleBookmark = useCallback(async () => {
+    if (!question) return;
     const id = question.id;
     const next = bookmarkedIds.includes(id)
       ? bookmarkedIds.filter((x) => x !== id)
@@ -514,13 +553,14 @@ export const QuizQuestionScreen: React.FC = () => {
     } catch {
       // best effort
     }
-  }, [bookmarkedIds, question.id]);
+  }, [bookmarkedIds, question]);
 
   /* ---- speech ---- */
 
   useEffect(() => () => void Speech.stop(), []);
 
   const handleToggleSpeak = useCallback(() => {
+    if (!question) return;
     if (speaking) {
       Speech.stop();
       setSpeaking(false);
@@ -536,28 +576,28 @@ export const QuizQuestionScreen: React.FC = () => {
       onStopped: finish,
       onError: finish,
     });
-  }, [speaking, question.italian]);
+  }, [speaking, question]);
 
   /* ---- answering ---- */
 
   const handleAnswer = useCallback(
     (a: Answer) => {
-      if (selected !== null || secondsLeft === 0) return;
+      if (selected !== null || secondsLeft === 0 || !question) return;
       setSelected(a);
       setResults((prev) => {
         const next = [...prev];
         next[index] = a === question.answer ? 'correct' : 'wrong';
         return next;
       });
+      void submitDeckAnswer(resolvedTopicId, question.id, a).catch(() => {});
     },
-    [selected, secondsLeft, index, question.answer],
+    [selected, secondsLeft, index, question, resolvedTopicId],
   );
 
   const handleNext = useCallback(() => {
     Speech.stop();
     setSpeaking(false);
     if (isLast) {
-      // TODO: navigate to the results screen once it exists.
       leave();
       return;
     }
@@ -582,11 +622,23 @@ export const QuizQuestionScreen: React.FC = () => {
   );
 
   const choiceState = (a: Answer): ChoiceState => {
-    if (!answered) return 'idle';
+    if (!answered || !question) return 'idle';
     if (a === question.answer) return 'correct';
     if (a === selected) return 'wrong';
     return 'idle';
   };
+
+  if (loading || !question) {
+    return (
+      <SafeAreaView
+        edges={['top', 'left', 'right']}
+        style={[styles.container, { backgroundColor: c.screenBg, alignItems: 'center', justifyContent: 'center' }]}
+      >
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <ActivityIndicator size="large" color={c.dotBlue} />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView
@@ -607,11 +659,11 @@ export const QuizQuestionScreen: React.FC = () => {
         </TouchableOpacity>
 
         <View style={styles.headerCenter}>
-          <Text style={[styles.topicSub, { color: c.headerSub }]}>
-            {question.topic} · {MODE_LABEL}
+          <Text style={[styles.topicSub, { color: c.headerSub }]} numberOfLines={1}>
+            {question.topicTitle} · {MODE_LABEL}
           </Text>
           <Text style={[styles.questionIndex, { color: c.headerTitle }]}>
-            Question {index + 1} of {TOTAL_QUESTIONS}
+            Question {index + 1} of {totalCount}
           </Text>
         </View>
 
@@ -637,9 +689,13 @@ export const QuizQuestionScreen: React.FC = () => {
         showsVerticalScrollIndicator={false}
       >
         {/* Road sign card */}
-        {SignComponent && (
+        {question.imageUrl && (
           <View style={[styles.signCard, { backgroundColor: c.signCardBg }]}>
-            <SignComponent />
+            <Image
+              source={{ uri: question.imageUrl }}
+              style={{ width: 120, height: 120 }}
+              resizeMode="contain"
+            />
           </View>
         )}
 
@@ -680,32 +736,18 @@ export const QuizQuestionScreen: React.FC = () => {
         {/* Question */}
         <Text style={[styles.questionText, { color: c.questionText }]}>{question.italian}</Text>
 
-        {/* English */}
-        <View style={[styles.translationCard, { backgroundColor: c.transCardBg }]}>
-          <View style={styles.transTagRow}>
-            <View style={[styles.transBar, { backgroundColor: c.transBar }]} />
-            <Text style={[styles.transTag, { color: c.transTagText }]}>ENGLISH</Text>
-          </View>
-          <Text style={[styles.transContent, { color: c.transContent }]}>{question.english}</Text>
-        </View>
-
-        {/* Glossary */}
-        <View style={styles.glossaryRow}>
-          {question.glossary.map((g) => (
-            <TouchableOpacity
-              key={g.term}
-              style={[styles.glossaryPill, { backgroundColor: c.glossaryBg }]}
-              onPress={() => handleOpenWord(g.term)}
-              activeOpacity={0.7}
-              accessibilityRole="button"
-              accessibilityLabel={`Open glossary for ${g.term}`}
-            >
-              <Text style={[styles.glossaryText, { color: c.glossaryText }]}>
-                {g.term} = {g.meaning}
+        {/* Translation */}
+        {Boolean(question.translation) && (
+          <View style={[styles.translationCard, { backgroundColor: c.transCardBg }]}>
+            <View style={styles.transTagRow}>
+              <View style={[styles.transBar, { backgroundColor: c.transBar }]} />
+              <Text style={[styles.transTag, { color: c.transTagText }]}>
+                {selectedLang === 'bn' ? 'BANGLA' : 'ENGLISH'}
               </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+            </View>
+            <Text style={[styles.transContent, { color: c.transContent }]}>{question.translation}</Text>
+          </View>
+        )}
 
         {/* VERO / FALSO */}
         <View style={styles.choicesRow} accessibilityRole="radiogroup">
@@ -720,8 +762,11 @@ export const QuizQuestionScreen: React.FC = () => {
           key={question.id}
           c={c}
           correct={isCorrect}
-          xp={question.xp ?? DEFAULT_XP}
-          explanation={question.explanation}
+          xp={DEFAULT_XP}
+          explanation={
+            question.explanation ||
+            `Correct answer: ${question.answer === 'V' ? 'VERO (True)' : 'FALSO (False)'}.`
+          }
           isLast={isLast}
           onAskTutor={handleAskTutor}
           onNext={handleNext}

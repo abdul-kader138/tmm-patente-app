@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
+  ActivityIndicator,
   BackHandler,
+  Image,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,6 +15,14 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import {
+  ApiQuizQuestion,
+  finishExamSimulation,
+  startExamSimulation,
+  submitExamAnswer,
+} from '../../api/quizApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type Answer = 'V' | 'F';
@@ -23,36 +32,9 @@ type Answers = Record<number, Answer>;
 /* Config & data                                                              */
 /* -------------------------------------------------------------------------- */
 
-const TOTAL_QUESTIONS = 30;
 const MAX_ERRORS_TO_PASS = 3; // Patente B: max 3 errors out of 30
-const INITIAL_SECONDS = 17 * 60 + 42; // 17:42 (design snapshot)
+const DEFAULT_SECONDS = 20 * 60;
 const AUTO_ADVANCE_MS = 180;
-
-// Design snapshot: questions 1-13 answered, currently on 14.
-// TODO: remove both once the real session exists.
-const START_QUESTION = 14;
-const INITIAL_ANSWERS: Answers = {
-  1: 'V', 2: 'F', 3: 'V', 4: 'V', 5: 'F', 6: 'V', 7: 'F',
-  8: 'V', 9: 'V', 10: 'F', 11: 'V', 12: 'V', 13: 'F',
-};
-
-interface ExamQuestion {
-  id: number;
-  italian: string;
-  correct: Answer;
-  speedLimit?: number; // sign graphic
-}
-
-// TODO: replace with the real exam set (API). Placeholder: same sample for all 30.
-const SAMPLE: Omit<ExamQuestion, 'id'> = {
-  italian: 'Il segnale raffigurato indica che non si deve superare la velocità di 50 km/h.',
-  correct: 'V',
-  speedLimit: 50,
-};
-const EXAM_QUESTIONS: ExamQuestion[] = Array.from({ length: TOTAL_QUESTIONS }, (_, i) => ({
-  id: i + 1,
-  ...SAMPLE,
-}));
 
 const formatTimer = (s: number) =>
   `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -106,15 +88,16 @@ type Palette = ReturnType<typeof getPalette>;
 /* -------------------------------------------------------------------------- */
 
 interface GridProps {
+  total: number;
   answers: Answers;
   current: number;
   onSelect: (n: number) => void;
   c: Palette;
 }
 
-const QuestionGrid = memo(({ answers, current, onSelect, c }: GridProps) => (
+const QuestionGrid = memo(({ total, answers, current, onSelect, c }: GridProps) => (
   <View style={styles.grid}>
-    {Array.from({ length: TOTAL_QUESTIONS }, (_, i) => i + 1).map((n) => {
+    {Array.from({ length: total }, (_, i) => i + 1).map((n) => {
       const answered = answers[n] !== undefined;
       const isCurrent = n === current;
 
@@ -157,29 +140,61 @@ const QuestionGrid = memo(({ answers, current, onSelect, c }: GridProps) => (
 export const ExamSimulationScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const { isDark } = useTheme();
+  const { selectedLang } = useAuth();
+  const { showConfirm, showError, showWarning } = useToast();
   const insets = useSafeAreaInsets();
   const c = getPalette(isDark);
 
-  const [currentQuestion, setCurrentQuestion] = useState(START_QUESTION);
-  const [answers, setAnswers] = useState<Answers>(INITIAL_ANSWERS);
-  const [secondsRemaining, setSecondsRemaining] = useState(INITIAL_SECONDS);
+  const [examId, setExamId] = useState(0);
+  const [questions, setQuestions] = useState<ApiQuizQuestion[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submittingExam, setSubmittingExam] = useState(false);
+  const [currentQuestion, setCurrentQuestion] = useState(1);
+  const [answers, setAnswers] = useState<Answers>({});
+  const [totalSeconds, setTotalSeconds] = useState(DEFAULT_SECONDS);
+  const [secondsRemaining, setSecondsRemaining] = useState(DEFAULT_SECONDS);
 
   const scrollRef = useRef<any>(null);
-  const endAtRef = useRef(Date.now() + INITIAL_SECONDS * 1000);
+  const endAtRef = useRef(Date.now() + DEFAULT_SECONDS * 1000);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finishedRef = useRef(false);
   const allowLeaveRef = useRef(false);
   const answersRef = useRef(answers);
   answersRef.current = answers;
 
-  const question = EXAM_QUESTIONS[currentQuestion - 1];
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const session = await startExamSimulation(selectedLang || 'en');
+        if (!mounted) return;
+        setExamId(session.examId);
+        setQuestions(session.questions);
+        setTotalSeconds(session.durationSeconds);
+        setSecondsRemaining(session.durationSeconds);
+        endAtRef.current = Date.now() + session.durationSeconds * 1000;
+      } catch (err: any) {
+        if (!mounted) return;
+        showError(err?.message || 'Could not start exam simulation.', 'Exam Error');
+        if (navigation.canGoBack()) navigation.goBack();
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [navigation, selectedLang, showError]);
+
+  const totalQuestions = questions.length || 30;
+  const question = questions[currentQuestion - 1];
   const currentAnswer = answers[currentQuestion];
-  const timeUp = secondsRemaining === 0;
+  const timeUp = !loading && questions.length > 0 && secondsRemaining === 0;
 
   const answeredCount = useMemo(() => Object.keys(answers).length, [answers]);
-  const remainingCount = TOTAL_QUESTIONS - answeredCount;
+  const remainingCount = totalQuestions - answeredCount;
   const isFirst = currentQuestion === 1;
-  const isLast = currentQuestion === TOTAL_QUESTIONS;
+  const isLast = currentQuestion === totalQuestions;
 
   /* ---- question navigation ---- */
 
@@ -191,9 +206,9 @@ export const ExamSimulationScreen: React.FC = () => {
   };
 
   const goTo = useCallback((n: number) => {
-    setCurrentQuestion(Math.min(Math.max(n, 1), TOTAL_QUESTIONS));
+    setCurrentQuestion(Math.min(Math.max(n, 1), totalQuestions));
     scrollRef.current?.scrollTo({ y: 0, animated: true });
-  }, []);
+  }, [totalQuestions]);
 
   const handleGridSelect = useCallback(
     (n: number) => {
@@ -219,12 +234,13 @@ export const ExamSimulationScreen: React.FC = () => {
 
   const handleSelectAnswer = useCallback(
     (ans: Answer) => {
-      if (timeUp || finishedRef.current) return;
+      if (timeUp || finishedRef.current || !question) return;
       setAnswers((prev) => ({ ...prev, [currentQuestion]: ans }));
+      void submitExamAnswer(examId, question.id, ans).catch(() => {});
 
       // Exam-style flow: move on shortly after answering (except on the last question).
       cancelAdvance();
-      if (currentQuestion < TOTAL_QUESTIONS) {
+      if (currentQuestion < totalQuestions) {
         const answeredAt = currentQuestion;
         advanceTimerRef.current = setTimeout(() => {
           advanceTimerRef.current = null;
@@ -233,58 +249,72 @@ export const ExamSimulationScreen: React.FC = () => {
         }, AUTO_ADVANCE_MS);
       }
     },
-    [currentQuestion, timeUp],
+    [currentQuestion, examId, question, timeUp, totalQuestions],
   );
 
   /* ---- submit ---- */
 
-  const finishExam = useCallback(() => {
+  const finishExam = useCallback(async () => {
     if (finishedRef.current) return;
     finishedRef.current = true;
     allowLeaveRef.current = true;
     cancelAdvance();
+    setSubmittingExam(true);
 
-    const given = answersRef.current;
-    // Unanswered counts as an error, as in the real exam.
-    const correct = EXAM_QUESTIONS.filter((q) => given[q.id] === q.correct).length;
-    const errors = TOTAL_QUESTIONS - correct;
-
-    navigation.replace('ExamResult', { score: correct, passed: errors <= MAX_ERRORS_TO_PASS });
-  }, [navigation]);
+    const elapsed = Math.max(1, totalSeconds - secondsRemaining);
+    const result = await finishExamSimulation(
+      examId,
+      elapsed,
+      questions,
+      answersRef.current,
+      selectedLang || 'en',
+    );
+    const errors = result.totalQuestions - result.correctAnswers;
+    navigation.replace('ExamResult', {
+      examId,
+      score: result.correctAnswers,
+      passed: errors <= MAX_ERRORS_TO_PASS,
+      result,
+    });
+  }, [examId, navigation, questions, secondsRemaining, selectedLang, totalSeconds]);
 
   const handleSubmit = useCallback(() => {
-    const unanswered = TOTAL_QUESTIONS - Object.keys(answersRef.current).length;
+    const unanswered = totalQuestions - Object.keys(answersRef.current).length;
     const message =
       unanswered > 0
         ? `You have ${unanswered} unanswered question${unanswered > 1 ? 's' : ''}. Are you sure you want to finish?`
-        : `You answered all ${TOTAL_QUESTIONS} questions. Ready to submit?`;
+        : `You answered all ${totalQuestions} questions. Ready to submit?`;
 
-    Alert.alert('Submit Exam', message, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Submit', style: 'destructive', onPress: finishExam },
-    ]);
-  }, [finishExam]);
+    showConfirm({
+      title: 'Submit Exam',
+      message,
+      confirmText: 'Submit',
+      cancelText: 'Cancel',
+      onConfirm: () => {
+        void finishExam();
+      },
+    });
+  }, [finishExam, showConfirm, totalQuestions]);
 
   /* ---- exit guard ----
      Hardware back button handling for Android. On iOS, gestureEnabled is false in the navigator. */
 
   const confirmExit = useCallback(() => {
-    Alert.alert('Exit exam', 'Your progress will be lost. Are you sure?', [
-      { text: 'Stay', style: 'cancel' },
-      {
-        text: 'Exit',
-        style: 'destructive',
-        onPress: () => {
-          allowLeaveRef.current = true;
-          if (navigation.canGoBack()) {
-            navigation.goBack();
-          } else {
-            navigation.navigate('MainTabs');
-          }
-        },
+    showConfirm({
+      title: 'Exit exam',
+      message: 'Your progress will be lost. Are you sure?',
+      confirmText: 'Exit',
+      cancelText: 'Stay',
+      onConfirm: () => {
+        allowLeaveRef.current = true;
+        if (navigation.canGoBack()) {
+          navigation.goBack();
+        } else {
+          navigation.navigate('MainTabs');
+        }
       },
-    ]);
-  }, [navigation]);
+    });
+  }, [navigation, showConfirm]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -298,24 +328,32 @@ export const ExamSimulationScreen: React.FC = () => {
   /* ---- timer: deadline based, accurate after backgrounding ---- */
 
   useEffect(() => {
+    if (loading || questions.length === 0) return;
     const id = setInterval(() => {
       const left = Math.max(0, Math.ceil((endAtRef.current - Date.now()) / 1000));
       setSecondsRemaining(left);
       if (left === 0) clearInterval(id);
     }, 250);
     return () => clearInterval(id);
-  }, []);
+  }, [loading, questions.length]);
 
   useEffect(() => {
     if (!timeUp || finishedRef.current) return;
     cancelAdvance();
-    Alert.alert(
-      'Time is up',
-      'Your exam will be submitted automatically.',
-      [{ text: 'OK', onPress: finishExam }],
-      { cancelable: false },
+    showWarning('Time is up. Your exam is being submitted.', 'Time Up');
+    void finishExam();
+  }, [timeUp, finishExam, showWarning]);
+
+  if (loading || !question) {
+    return (
+      <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: c.screenBg, alignItems: 'center', justifyContent: 'center' }]}>
+        <ActivityIndicator size="large" color={c.accent} />
+        <Text style={{ marginTop: 12, color: c.headerSub, fontSize: 14, fontWeight: '600' }}>
+          Starting exam simulation...
+        </Text>
+      </SafeAreaView>
     );
-  }, [timeUp, finishExam]);
+  }
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: c.screenBg }]}>
@@ -324,7 +362,7 @@ export const ExamSimulationScreen: React.FC = () => {
         <View>
           <Text style={[styles.headerSubtitle, { color: c.headerSub }]}>Exam simulation · Patente B</Text>
           <Text style={[styles.headerTitle, { color: c.headerTitle }]}>
-            Question {currentQuestion} of {TOTAL_QUESTIONS}
+            Question {currentQuestion} of {totalQuestions}
           </Text>
         </View>
 
@@ -340,15 +378,17 @@ export const ExamSimulationScreen: React.FC = () => {
       </View>
 
       {/* Question grid */}
-      <QuestionGrid answers={answers} current={currentQuestion} onSelect={handleGridSelect} c={c} />
+      <QuestionGrid total={totalQuestions} answers={answers} current={currentQuestion} onSelect={handleGridSelect} c={c} />
 
       {/* Content */}
       <ScrollView ref={scrollRef} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {question.speedLimit !== undefined && (
+        {question.imageUrl && (
           <View style={[styles.signCard, { backgroundColor: c.signCardBg }]}>
-            <View style={[styles.speedCircle, { borderColor: c.signRing, backgroundColor: c.signInner }]}>
-              <Text style={[styles.speedText, { color: c.signText }]}>{question.speedLimit}</Text>
-            </View>
+            <Image
+              source={{ uri: question.imageUrl }}
+              style={{ width: 120, height: 120 }}
+              resizeMode="contain"
+            />
           </View>
         )}
 
@@ -439,13 +479,14 @@ export const ExamSimulationScreen: React.FC = () => {
         </View>
 
         <TouchableOpacity
-          style={[styles.submitBtn, { backgroundColor: c.submitBg }]}
+          style={[styles.submitBtn, { backgroundColor: c.submitBg, opacity: submittingExam ? 0.7 : 1 }]}
           onPress={handleSubmit}
+          disabled={submittingExam}
           activeOpacity={0.9}
           accessibilityRole="button"
           accessibilityLabel="Submit exam"
         >
-          <Text style={styles.submitBtnText}>Submit exam</Text>
+          <Text style={styles.submitBtnText}>{submittingExam ? 'Submitting...' : 'Submit exam'}</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>

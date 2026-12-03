@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   StyleSheet,
@@ -8,7 +9,10 @@ import {
   FlatList,
   ListRenderItem,
   LayoutChangeEvent,
+  RefreshControl,
 } from 'react-native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, {
@@ -21,6 +25,10 @@ import Svg, {
   Text as SvgText,
 } from 'react-native-svg';
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { RootStackParamList } from '../../navigation/types';
+import { fetchErrorsReview } from '../../api/quizApi';
+import { api } from '../../api/client';
 
 /* ------------------------------------------------------------------ */
 /* Types & data                                                        */
@@ -428,13 +436,91 @@ const ReviewCard = memo(({ item, tab, onPress }: ReviewCardProps) => {
 /* ------------------------------------------------------------------ */
 
 export const ReviewScreen: React.FC = () => {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { colors } = useTheme();
+  const { selectedLang } = useAuth();
 
-  // TODO: replace MOCK_REVIEW with the real data source.
-  const data = MOCK_REVIEW;
-
+  const [data, setData] = useState<ReviewData>({
+    totals: { mistakes: 0, saved: 0, notes: 0 },
+    items: { mistakes: [], saved: [], notes: [] },
+  });
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<TabKey>('mistakes');
   const [chapter, setChapter] = useState<string>(ALL_CHAPTERS);
+
+  const loadReview = useCallback(async () => {
+    try {
+      const [errRes, favRes] = await Promise.allSettled([
+        fetchErrorsReview(selectedLang || 'en'),
+        api.get<any>('/api/v1/favorites', { timeoutMs: 8000 }),
+      ]);
+
+      const mistakeItems: ReviewItem[] =
+        errRes.status === 'fulfilled'
+          ? errRes.value.map((q) => ({
+              id: `m-${q.id}`,
+              chapter: q.topicId,
+              chapterTitle: q.topicTitle,
+              category: q.topicTitle,
+              textIt: q.italian,
+              sign: 'quiz',
+              wrongCount: 1,
+              lastActivityAt: Date.now(),
+            }))
+          : [];
+
+      const favRaw: any[] =
+        favRes.status === 'fulfilled'
+          ? Array.isArray(favRes.value?.data)
+            ? favRes.value.data
+            : Array.isArray(favRes.value)
+              ? favRes.value
+              : []
+          : [];
+      const savedItems: ReviewItem[] = favRaw.map((f: any, idx: number) => ({
+        id: `s-${f?.id ?? idx}`,
+        chapter: Number(f?.topic_id) || 1,
+        chapterTitle: f?.topic_title || 'Saved',
+        category: f?.topic_title || 'Saved',
+        textIt: f?.question?.text_it || f?.text_it || f?.title || f?.headword || `Item ${idx + 1}`,
+        sign: 'quiz',
+        lastActivityAt: Date.now(),
+      }));
+
+      setData({
+        totals: {
+          mistakes: mistakeItems.length,
+          saved: savedItems.length,
+          notes: 0,
+        },
+        items: {
+          mistakes: mistakeItems,
+          saved: savedItems,
+          notes: [],
+        },
+      });
+    } catch {
+      // Keep last known state
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedLang]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadReview();
+    }, [loadReview]),
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await loadReview();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadReview]);
 
   const visibleItems = useMemo(
     () =>
@@ -443,12 +529,16 @@ export const ReviewScreen: React.FC = () => {
   );
 
   const handleStart = useCallback(() => {
-    // TODO: navigate to the smart-review session (route name not in the shared code).
-  }, []);
+    const firstTopic = data.items.mistakes[0]?.chapter;
+    navigation.navigate('QuizQuestion', { topicId: firstTopic, mode: 'practice' });
+  }, [data.items.mistakes, navigation]);
 
-  const handleOpenItem = useCallback((_item: ReviewItem) => {
-    // TODO: open the question detail for this item.
-  }, []);
+  const handleOpenItem = useCallback(
+    (item: ReviewItem) => {
+      navigation.navigate('QuizQuestion', { topicId: item.chapter, mode: 'practice' });
+    },
+    [navigation],
+  );
 
   const renderItem: ListRenderItem<ReviewItem> = useCallback(
     ({ item }) => <ReviewCard item={item} tab={tab} onPress={handleOpenItem} />,
@@ -468,12 +558,18 @@ export const ReviewScreen: React.FC = () => {
 
   const ListEmpty = (
     <View style={styles.empty}>
-      <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>Nothing here yet</Text>
-      <Text style={[styles.emptySub, { color: colors.textMuted }]}>
-        {chapter === ALL_CHAPTERS
-          ? 'Items will show up here as you practice.'
-          : 'No items in this chapter.'}
-      </Text>
+      {loading ? (
+        <ActivityIndicator size="small" color={colors.primary} />
+      ) : (
+        <>
+          <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>Nothing here yet</Text>
+          <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+            {chapter === ALL_CHAPTERS
+              ? 'Items will show up here as you practice.'
+              : 'No items in this chapter.'}
+          </Text>
+        </>
+      )}
     </View>
   );
 
