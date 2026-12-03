@@ -299,7 +299,27 @@ export const LessonPlayerScreen: React.FC = () => {
             </TouchableOpacity>
           </View>
         ) : (
-          <View style={{ height: VIDEO_BODY_HEIGHT }}>
+          <View style={{ height: VIDEO_BODY_HEIGHT, position: 'relative', overflow: 'hidden' }}>
+            {detail?.thumbnailUrl ? (
+              <>
+                <Image
+                  source={{ uri: detail.thumbnailUrl }}
+                  style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                  resizeMode="cover"
+                />
+                <View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                    left: 0,
+                    backgroundColor: 'rgba(10, 15, 30, 0.38)',
+                  }}
+                />
+              </>
+            ) : null}
           {/* Top bar */}
           <View style={styles.topBar}>
             <TouchableOpacity
@@ -329,18 +349,12 @@ export const LessonPlayerScreen: React.FC = () => {
             </View>
           </View>
 
-          {/* Video frame graphic */}
-          <View style={styles.videoGraphic} pointerEvents="none">
-            {detail?.thumbnailUrl ? (
-              <Image
-                source={{ uri: detail.thumbnailUrl }}
-                style={{ width: 196, height: 112, borderRadius: 12 }}
-                resizeMode="cover"
-              />
-            ) : (
+          {/* Video frame graphic (fallback when no thumbnail) */}
+          {!detail?.thumbnailUrl && (
+            <View style={styles.videoGraphic} pointerEvents="none">
               <LevelCrossingSign width={128} height={112} />
-            )}
-          </View>
+            </View>
+          )}
 
           {/* Time labels */}
           <View style={styles.timeRow}>
