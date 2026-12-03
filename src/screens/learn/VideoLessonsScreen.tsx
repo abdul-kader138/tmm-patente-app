@@ -8,6 +8,7 @@ import {
   TextInput,
   RefreshControl,
   ActivityIndicator,
+  Image,
   useWindowDimensions,
 } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -335,16 +336,37 @@ export const VideoLessonsScreen: React.FC = () => {
                 end={{ x: 1, y: 1 }}
                 style={styles.featuredThumbnail}
               >
-                <View style={styles.heroBackdropCircle} />
+                {featured.thumbnailUrl ? (
+                  <>
+                    <Image
+                      source={{ uri: featured.thumbnailUrl }}
+                      style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                      resizeMode="cover"
+                    />
+                    <View
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                        left: 0,
+                        backgroundColor: 'rgba(15, 23, 42, 0.22)',
+                      }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <View style={styles.heroBackdropCircle} />
+                    <View style={styles.heroSignContainer}>
+                      <LevelCrossingSign width={100} height={87.5} />
+                    </View>
+                  </>
+                )}
 
                 <View style={styles.heroPlayButton}>
                   <Svg width={10} height={12} viewBox="0 0 10 12" style={{ marginLeft: 2 }}>
                     <Polygon points="1,1 9,6 1,11" fill="#111827" />
                   </Svg>
-                </View>
-
-                <View style={styles.heroSignContainer}>
-                  <LevelCrossingSign width={100} height={87.5} />
                 </View>
 
                 <View style={styles.durationBadge}>
@@ -409,16 +431,37 @@ export const VideoLessonsScreen: React.FC = () => {
                     end={{ x: 1, y: 1 }}
                     style={styles.itemThumbnail}
                   >
-                    <View style={styles.itemThumbnailCurve} />
+                    {item.thumbnailUrl ? (
+                      <>
+                        <Image
+                          source={{ uri: item.thumbnailUrl }}
+                          style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                          resizeMode="cover"
+                        />
+                        <View
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                            left: 0,
+                            backgroundColor: 'rgba(15, 23, 42, 0.18)',
+                          }}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <View style={styles.itemThumbnailCurve} />
+                        <View style={styles.itemSignContainer}>
+                          {idx % 2 === 1 ? <YieldSign /> : <DangerSign />}
+                        </View>
+                      </>
+                    )}
 
                     <View style={styles.itemPlayCircle}>
                       <Svg width={8} height={10} viewBox="0 0 8 10" style={{ marginLeft: 1.5 }}>
                         <Polygon points="1,1 7,5 1,9" fill="#111827" />
                       </Svg>
-                    </View>
-
-                    <View style={styles.itemSignContainer}>
-                      {idx % 2 === 1 ? <YieldSign /> : <DangerSign />}
                     </View>
                   </LinearGradient>
 
