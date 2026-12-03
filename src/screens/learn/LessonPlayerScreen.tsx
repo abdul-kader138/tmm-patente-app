@@ -7,6 +7,7 @@ import {
   ScrollView,
   StatusBar,
   ActivityIndicator,
+  Image,
   useWindowDimensions,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
@@ -330,7 +331,15 @@ export const LessonPlayerScreen: React.FC = () => {
 
           {/* Video frame graphic */}
           <View style={styles.videoGraphic} pointerEvents="none">
-            <LevelCrossingSign width={128} height={112} />
+            {detail?.thumbnailUrl ? (
+              <Image
+                source={{ uri: detail.thumbnailUrl }}
+                style={{ width: 196, height: 112, borderRadius: 12 }}
+                resizeMode="cover"
+              />
+            ) : (
+              <LevelCrossingSign width={128} height={112} />
+            )}
           </View>
 
           {/* Time labels */}

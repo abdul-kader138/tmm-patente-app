@@ -352,6 +352,7 @@ export interface VideoLessonDetail {
   instructorName: string;
   instructorRole: string;
   videoUrl: string | null;
+  thumbnailUrl: string | null;
   linkedQuestionsCount: number;
   topicId?: number;
   chapters: VideoChapterTimestamp[];
@@ -364,6 +365,7 @@ export async function fetchVideoDetail(videoId: number): Promise<VideoLessonDeta
   const v = res?.data ?? res;
   const dur = formatDuration(v?.duration_seconds ?? v?.duration ?? v?.length);
   const rawChapters: any[] = Array.isArray(v?.chapters) ? v.chapters : [];
+  const resolvedVideoUrl = resolveVideoUrl(v);
 
   return {
     id: toInt(v?.id, videoId),
@@ -373,7 +375,8 @@ export async function fetchVideoDetail(videoId: number): Promise<VideoLessonDeta
     language: v?.language_label || (v?.language === 'bn' ? 'Bangla' : v?.language === 'it' ? 'Italian' : 'Bangla'),
     instructorName: v?.instructor?.name || v?.instructor_name || 'TMM Instructor',
     instructorRole: v?.instructor?.role || v?.instructor_role || 'Patente B Instructor',
-    videoUrl: resolveVideoUrl(v),
+    videoUrl: resolvedVideoUrl,
+    thumbnailUrl: resolveThumbnailUrl(v, resolvedVideoUrl),
     linkedQuestionsCount: toInt(v?.linked_questions_count ?? v?.questions_count, 0),
     topicId: v?.topic_id ?? v?.topic?.id,
     chapters: rawChapters.map((c: any, i: number) => ({
