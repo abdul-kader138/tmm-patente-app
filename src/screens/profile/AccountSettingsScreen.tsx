@@ -8,6 +8,7 @@ import {
   ScrollView,
   Share,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TextInputProps,
@@ -25,7 +26,6 @@ import QRCode from 'react-native-qrcode-svg';
 import { PhoneInputField } from '../../components/PhoneInputField';
 import { useTheme } from '../../theme/ThemeContext';
 import { LedgerPalette, cardShadow, getLedgerPalette } from '../../theme/ledger';
-import { BackendLocale } from '../../api/types';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { RootStackParamList } from '../../navigation/types';
@@ -52,12 +52,6 @@ type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
-
-const LOCALES: { code: BackendLocale; label: string }[] = [
-  { code: 'en', label: 'English' },
-  { code: 'bn', label: 'বাংলা' },
-  { code: 'it', label: 'Italiano' },
-];
 
 /* -------------------------------------------------------------------------- */
 /* Building blocks                                                            */
@@ -192,7 +186,7 @@ export const AccountSettingsScreen: React.FC = () => {
   const { isDark } = useTheme();
   const p = getLedgerPalette(isDark);
   const { user, applyAccountProfile, logout, resendVerification } = useAuth();
-  const { showConfirm, showError, showInfo, showSuccess } = useToast();
+  const { showError, showInfo, showSuccess } = useToast();
 
   const { data: accountData, loading, error, refresh } = useApiResource<AccountProfile>(
     getAccountProfile,
@@ -204,7 +198,7 @@ export const AccountSettingsScreen: React.FC = () => {
   const [lastName, setLastName] = useState(user?.last_name ?? '');
   const [email, setEmail] = useState(user?.email ?? '');
   const [phone, setPhone] = useState(user?.phone ?? '');
-  const [locale, setLocale] = useState<BackendLocale>(user?.locale ?? 'en');
+  const [marketingOptIn, setMarketingOptIn] = useState(Boolean(user?.marketing_opt_in));
   const [savingProfile, setSavingProfile] = useState(false);
   const [resending, setResending] = useState(false);
   const syncedKeyRef = useRef('');
@@ -229,6 +223,7 @@ export const AccountSettingsScreen: React.FC = () => {
   const [deletePassword, setDeletePassword] = useState('');
   const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
 
   /* ---- two-factor ---- */
   const [twoFactorSetup, setTwoFactorSetup] = useState<TwoFactorSetup | null>(null);
@@ -288,7 +283,7 @@ export const AccountSettingsScreen: React.FC = () => {
       source.last_name,
       source.email,
       source.phone ?? '',
-      source.locale ?? '',
+      String(source.marketing_opt_in),
     ].join('|');
     if (syncedKeyRef.current === key) return;
     syncedKeyRef.current = key;
@@ -296,7 +291,7 @@ export const AccountSettingsScreen: React.FC = () => {
     setLastName(source.last_name ?? '');
     setEmail(source.email ?? '');
     setPhone(source.phone ?? '');
-    setLocale(source.locale ?? 'en');
+    setMarketingOptIn(Boolean(source.marketing_opt_in));
   }, [accountData, user]);
 
   /* ---- profile actions ---- */
@@ -323,7 +318,7 @@ export const AccountSettingsScreen: React.FC = () => {
         last_name: last,
         email: mail,
         phone: phone.trim() || null,
-        locale,
+        marketing_opt_in: marketingOptIn,
       });
       await applyAccountProfile(updated);
       void refresh();
@@ -345,7 +340,7 @@ export const AccountSettingsScreen: React.FC = () => {
     email,
     firstName,
     lastName,
-    locale,
+    marketingOptIn,
     phone,
     refresh,
     savingProfile,
@@ -531,6 +526,7 @@ export const AccountSettingsScreen: React.FC = () => {
     try {
       const message = await deleteAccount(deletePassword);
       setDeletePassword('');
+      setDeleteModalVisible(false);
       showSuccess(message, 'Account deleted');
       await logout();
       navigation.reset({ index: 0, routes: [{ name: 'MainTabs' }] });
@@ -544,23 +540,25 @@ export const AccountSettingsScreen: React.FC = () => {
     }
   }, [deletePassword, logout, navigation, showError, showSuccess]);
 
+  const openDeleteModal = useCallback(() => {
+    setDeletePassword('');
+    setDeleteModalVisible(true);
+  }, []);
+
+  const closeDeleteModal = useCallback(() => {
+    if (deleting) return;
+    setDeleteModalVisible(false);
+    setDeletePassword('');
+  }, [deleting]);
+
   const handleDeleteAccount = useCallback(() => {
     if (deleting) return;
     if (!deletePassword) {
       showError('Enter your password to confirm.', 'Password required');
       return;
     }
-    showConfirm({
-      title: 'Permanently delete account?',
-      message:
-        'Your profile is anonymised, progress and certificates are unlinked. This action cannot be undone.',
-      confirmText: 'Delete account',
-      cancelText: 'Cancel',
-      onConfirm: () => {
-        void runDeleteAccount();
-      },
-    });
-  }, [deletePassword, deleting, runDeleteAccount, showConfirm, showError]);
+    void runDeleteAccount();
+  }, [deletePassword, deleting, runDeleteAccount, showError]);
 
   /* ---- two-factor ---- */
   const loadTwoFactorSetup = useCallback(async () => {
@@ -817,7 +815,7 @@ export const AccountSettingsScreen: React.FC = () => {
             </View>
           ) : null}
 
-          {/* Identity -------------------------------------------------------- */}
+          {/* 1 - Profile picture & basic details ----------------------------- */}
           <View
             style={[
               styles.card,
@@ -825,6 +823,21 @@ export const AccountSettingsScreen: React.FC = () => {
               cardShadow(2, isDark),
             ]}
           >
+            <View style={styles.cardHeader}>
+              <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
+                <Ionicons name={'person-outline'} size={18} color={p.signal} />
+              </View>
+              <View style={styles.cardHeaderText}>
+                <Text style={[styles.cardTitle, { color: p.textMain }]}>
+                  Profile picture & basic details
+                </Text>
+                <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
+                  Photo, contact details and preferences
+                </Text>
+              </View>
+              <Text style={[styles.sectionNumber, { color: p.textMuted }]}>01</Text>
+            </View>
+
             <View style={styles.identityRow}>
               <TouchableOpacity
                 style={styles.avatarWrap}
@@ -889,39 +902,44 @@ export const AccountSettingsScreen: React.FC = () => {
                 </Text>
               </View>
             </View>
-            <TouchableOpacity
-              style={[styles.changePhotoBtn, { borderTopColor: p.borderSoft }]}
-              onPress={() => setAvatarSheetVisible(true)}
-              activeOpacity={0.7}
-              accessibilityRole={'button'}
-              accessibilityLabel={'Change profile photo'}
-            >
-              <Ionicons name={'camera-outline'} size={15} color={p.signal} />
-              <Text style={[styles.changePhotoText, { color: p.signal }]}>
-                {avatarBusy ? 'Uploading photo...' : 'Change photo'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Basic details --------------------------------------------------- */}
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: p.surface, borderColor: p.border },
-              cardShadow(1, isDark),
-            ]}
-          >
-            <View style={styles.cardHeader}>
-              <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
-                <Ionicons name={'person-outline'} size={18} color={p.signal} />
-              </View>
-              <View style={styles.cardHeaderText}>
-                <Text style={[styles.cardTitle, { color: p.textMain }]}>Basic details</Text>
-                <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
-                  Shown on certificates and invoices
+            <View style={styles.avatarActionsRow}>
+              <TouchableOpacity
+                style={[
+                  styles.avatarActionBtn,
+                  { borderColor: p.border, backgroundColor: p.surfaceElevated },
+                ]}
+                onPress={() => setAvatarSheetVisible(true)}
+                disabled={avatarBusy}
+                activeOpacity={0.8}
+                accessibilityRole={'button'}
+                accessibilityLabel={avatarUri ? 'Change profile photo' : 'Upload a profile photo'}
+              >
+                <Ionicons name={'camera-outline'} size={15} color={p.signal} />
+                <Text style={[styles.avatarActionText, { color: p.signal }]}>
+                  {avatarBusy ? 'Uploading...' : avatarUri ? 'Change photo' : 'Upload photo'}
                 </Text>
-              </View>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.avatarActionBtn,
+                  {
+                    borderColor: p.dangerBorder,
+                    backgroundColor: p.dangerSurface,
+                    opacity: avatarUri && !avatarBusy ? 1 : 0.45,
+                  },
+                ]}
+                onPress={() => void handleRemoveAvatar()}
+                disabled={!avatarUri || avatarBusy}
+                activeOpacity={0.8}
+                accessibilityRole={'button'}
+                accessibilityLabel={'Remove the profile photo'}
+              >
+                <Ionicons name={'trash-outline'} size={15} color={p.rose} />
+                <Text style={[styles.avatarActionText, { color: p.rose }]}>Remove photo</Text>
+              </TouchableOpacity>
             </View>
+
+            <View style={[styles.divider, { backgroundColor: p.borderSoft }]} />
 
             <View style={styles.nameRow}>
               <View style={styles.nameField}>
@@ -1011,73 +1029,34 @@ export const AccountSettingsScreen: React.FC = () => {
             <Text style={[styles.hintText, { color: p.textMuted }]}>
               Used for TMM support calls only. Never shown publicly.
             </Text>
-          </View>
 
-          {/* Language -------------------------------------------------------- */}
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: p.surface, borderColor: p.border },
-              cardShadow(1, isDark),
-            ]}
-          >
-            <View style={styles.cardHeader}>
-              <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
-                <Ionicons name={'globe-outline'} size={18} color={p.signal} />
-              </View>
-              <View style={styles.cardHeaderText}>
-                <Text style={[styles.cardTitle, { color: p.textMain }]}>Preferred language</Text>
-                <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
-                  Interface language and official notices
+            <View style={styles.marketingRow}>
+              <View style={styles.marketingTextGroup}>
+                <Text style={[styles.marketingTitle, { color: p.textMain }]}>Marketing emails</Text>
+                <Text style={[styles.marketingSub, { color: p.textSecondary }]}>
+                  Offers, exam tips and product news
                 </Text>
               </View>
+              <Switch
+                value={marketingOptIn}
+                onValueChange={setMarketingOptIn}
+                trackColor={{ false: p.border, true: p.signalTintBorder }}
+                thumbColor={marketingOptIn ? p.signal : p.surface}
+                ios_backgroundColor={p.border}
+              />
             </View>
-            <View style={styles.localeRow}>
-              {LOCALES.map((item) => {
-                const active = item.code === locale;
-                return (
-                  <TouchableOpacity
-                    key={item.code}
-                    onPress={() => setLocale(item.code)}
-                    activeOpacity={0.85}
-                    accessibilityRole={'button'}
-                    accessibilityState={{ selected: active }}
-                    accessibilityLabel={'Set language to ' + item.label}
-                    style={[
-                      styles.localePill,
-                      {
-                        backgroundColor: active ? p.signalTint : p.surfaceElevated,
-                        borderColor: active ? p.signal : p.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.localePillText,
-                        { color: active ? p.signal : p.textSecondary },
-                      ]}
-                    >
-                      {item.label}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-            <Text style={[styles.hintText, { color: p.textMuted }]}>
-              Bengali stays available for questions and explanations.
-            </Text>
+
+            <LedgerButton
+              label={'Save changes'}
+              icon={'checkmark'}
+              loading={savingProfile}
+              disabled={savingProfile}
+              onPress={() => void handleSaveProfile()}
+              p={p}
+            />
           </View>
 
-          <LedgerButton
-            label={'Save changes'}
-            icon={'checkmark'}
-            loading={savingProfile}
-            disabled={savingProfile}
-            onPress={() => void handleSaveProfile()}
-            p={p}
-          />
-
-          {/* Password ------------------------------------------------------- */}
+          {/* 2 - Update password --------------------------------------------- */}
           <View
             style={[
               styles.card,
@@ -1090,11 +1069,12 @@ export const AccountSettingsScreen: React.FC = () => {
                 <Ionicons name={'lock-closed-outline'} size={18} color={p.signal} />
               </View>
               <View style={styles.cardHeaderText}>
-                <Text style={[styles.cardTitle, { color: p.textMain }]}>Change password</Text>
+                <Text style={[styles.cardTitle, { color: p.textMain }]}>Update password</Text>
                 <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
-                  You stay signed in on this device
+                  Current, new and confirmation
                 </Text>
               </View>
+              <Text style={[styles.sectionNumber, { color: p.textMuted }]}>02</Text>
             </View>
 
             <Field
@@ -1179,7 +1159,7 @@ export const AccountSettingsScreen: React.FC = () => {
             />
           </View>
 
-          {/* Two-factor ------------------------------------------------------ */}
+          {/* 3 - Two-factor authentication ----------------------------------- */}
           <View
             style={[
               styles.card,
@@ -1198,6 +1178,7 @@ export const AccountSettingsScreen: React.FC = () => {
                     Authenticator app code at sign-in
                   </Text>
                 </View>
+                <Text style={[styles.sectionNumber, { color: p.textMuted }]}>03</Text>
               </View>
               <View
                 style={[
@@ -1214,7 +1195,7 @@ export const AccountSettingsScreen: React.FC = () => {
                     { color: twoFactorEnabled ? p.emerald : p.textMuted },
                   ]}
                 >
-                  {twoFactorEnabled ? 'ENABLED' : 'OFF'}
+                  {twoFactorEnabled ? 'ENABLED' : 'DISABLED'}
                 </Text>
               </View>
             </View>
@@ -1555,7 +1536,7 @@ export const AccountSettingsScreen: React.FC = () => {
             )}
           </View>
 
-          {/* Privacy & data -------------------------------------------------- */}
+          {/* 4 - Privacy & account deletion ---------------------------------- */}
           <View
             style={[
               styles.card,
@@ -1568,11 +1549,14 @@ export const AccountSettingsScreen: React.FC = () => {
                 <Ionicons name={'shield-half-outline'} size={18} color={p.signal} />
               </View>
               <View style={styles.cardHeaderText}>
-                <Text style={[styles.cardTitle, { color: p.textMain }]}>Privacy & data</Text>
+                <Text style={[styles.cardTitle, { color: p.textMain }]}>
+                  Privacy & account deletion
+                </Text>
                 <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
-                  Export or erase your account
+                  Export your data or erase the account
                 </Text>
               </View>
+              <Text style={[styles.sectionNumber, { color: p.textMuted }]}>04</Text>
             </View>
 
             <TouchableOpacity
@@ -1610,25 +1594,25 @@ export const AccountSettingsScreen: React.FC = () => {
               </Text>
             </View>
 
-            <Field
-              label={'CONFIRM WITH YOUR PASSWORD'}
-              icon={'lock-closed-outline'}
-              value={deletePassword}
-              onChangeText={setDeletePassword}
-              placeholder={'Your current password'}
-              secure
-              secureVisible={showDeletePassword}
-              onToggleSecure={() => setShowDeletePassword((value) => !value)}
-              p={p}
-            />
-            <LedgerButton
-              label={'Permanently delete my account'}
-              tone={'danger'}
-              loading={deleting}
-              disabled={deleting}
-              onPress={handleDeleteAccount}
-              p={p}
-            />
+            <TouchableOpacity
+              style={[
+                styles.deleteRow,
+                { borderColor: p.dangerBorder, backgroundColor: p.dangerSurface },
+              ]}
+              onPress={openDeleteModal}
+              activeOpacity={0.85}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Delete account'}
+            >
+              <Ionicons name={'trash-outline'} size={18} color={p.dangerText} />
+              <View style={styles.actionTextGroup}>
+                <Text style={[styles.deleteRowTitle, { color: p.dangerText }]}>Delete account</Text>
+                <Text style={[styles.deleteRowSub, { color: p.dangerText }]}>
+                  Password confirmation required
+                </Text>
+              </View>
+              <Ionicons name={'chevron-forward'} size={16} color={p.dangerText} />
+            </TouchableOpacity>
           </View>
 
           <Text style={[styles.footer, { color: p.textMuted }]}>
@@ -1704,6 +1688,84 @@ export const AccountSettingsScreen: React.FC = () => {
               <Text style={[styles.sheetOptionText, { color: p.textMuted }]}>Cancel</Text>
             </TouchableOpacity>
           </View>
+        </View>
+      </Modal>
+
+      {/* Delete account modal ---------------------------------------------- */}
+      <Modal
+        visible={deleteModalVisible}
+        transparent
+        animationType={'fade'}
+        onRequestClose={closeDeleteModal}
+      >
+        <View style={styles.modalRoot}>
+          <TouchableOpacity
+            style={styles.modalBackdrop}
+            activeOpacity={1}
+            onPress={closeDeleteModal}
+            accessibilityRole={'button'}
+            accessibilityLabel={'Close the delete account dialog'}
+          />
+          <KeyboardAvoidingView
+            style={styles.flex}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <View style={styles.deleteModalWrap} pointerEvents={'box-none'}>
+              <View
+                style={[
+                  styles.deleteModalCard,
+                  { backgroundColor: p.surface, borderColor: p.border },
+                  cardShadow(3, isDark),
+                ]}
+              >
+                <View style={styles.deleteModalHeader}>
+                  <View style={[styles.deleteModalIcon, { backgroundColor: p.dangerSurface }]}>
+                    <Ionicons name={'trash-outline'} size={20} color={p.dangerText} />
+                  </View>
+                  <View style={styles.cardHeaderText}>
+                    <Text style={[styles.cardTitle, { color: p.textMain }]}>Delete account</Text>
+                    <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
+                      This cannot be undone
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.bodyText, { color: p.textSecondary }]}>
+                  Enter your password to anonymise the profile and unlink your certificates.
+                </Text>
+                <Field
+                  label={'PASSWORD'}
+                  icon={'lock-closed-outline'}
+                  value={deletePassword}
+                  onChangeText={setDeletePassword}
+                  placeholder={'Your current password'}
+                  secure
+                  secureVisible={showDeletePassword}
+                  onToggleSecure={() => setShowDeletePassword((value) => !value)}
+                  p={p}
+                />
+                <View style={styles.deleteModalActions}>
+                  <TouchableOpacity
+                    style={styles.inlineCancel}
+                    onPress={closeDeleteModal}
+                    accessibilityRole={'button'}
+                    accessibilityLabel={'Cancel account deletion'}
+                  >
+                    <Text style={[styles.inlineCancelText, { color: p.textMuted }]}>Cancel</Text>
+                  </TouchableOpacity>
+                  <View style={styles.inlinePrimary}>
+                    <LedgerButton
+                      label={'Delete account'}
+                      tone={'danger'}
+                      loading={deleting}
+                      disabled={deleting}
+                      onPress={handleDeleteAccount}
+                      p={p}
+                    />
+                  </View>
+                </View>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
         </View>
       </Modal>
     </SafeAreaView>
@@ -1806,17 +1868,21 @@ const styles = StyleSheet.create({
   tierPillText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.7 },
   identityId: { fontSize: 10, fontWeight: '600' },
   identityEmail: { fontSize: 12, fontWeight: '500' },
-  changePhotoBtn: {
+  avatarActionsRow: { flexDirection: 'row', gap: 8 },
+  avatarActionBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingTop: 12,
-    borderTopWidth: 1,
+    height: 40,
+    borderWidth: 1,
+    borderRadius: 9,
   },
-  changePhotoText: { fontSize: 12, fontWeight: '700' },
+  avatarActionText: { fontSize: 12, fontWeight: '700' },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardHeaderText: { flex: 1 },
+  sectionNumber: { fontSize: 11, fontWeight: '800', letterSpacing: 1 },
   cardTitle: { fontSize: 15, fontWeight: '800' },
   cardSubtitle: { fontSize: 11, fontWeight: '500', marginTop: 2, lineHeight: 15 },
   iconCircle: {
@@ -1855,16 +1921,15 @@ const styles = StyleSheet.create({
   },
   verifiedTagText: { fontSize: 8.5, fontWeight: '800', letterSpacing: 0.6 },
   resendLink: { fontSize: 9.5, fontWeight: '800', letterSpacing: 0.6 },
-  localeRow: { flexDirection: 'row', gap: 8 },
-  localePill: {
-    flex: 1,
-    height: 40,
+  marketingRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 9,
-    borderWidth: 1,
+    gap: 12,
+    paddingVertical: 2,
   },
-  localePillText: { fontSize: 13, fontWeight: '700' },
+  marketingTextGroup: { flex: 1, gap: 2 },
+  marketingTitle: { fontSize: 13, fontWeight: '700' },
+  marketingSub: { fontSize: 11, fontWeight: '500', lineHeight: 15 },
   ledgerButton: {
     flexDirection: 'row',
     height: 48,
@@ -2005,6 +2070,33 @@ const styles = StyleSheet.create({
   actionTextGroup: { flex: 1, gap: 2 },
   actionTitle: { fontSize: 13, fontWeight: '700' },
   actionSubtitle: { fontSize: 11, fontWeight: '500' },
+  deleteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderRadius: 10,
+  },
+  deleteRowTitle: { fontSize: 13, fontWeight: '800' },
+  deleteRowSub: { fontSize: 10.5, fontWeight: '500' },
+  deleteModalWrap: { flex: 1, justifyContent: 'center', padding: 20 },
+  deleteModalCard: {
+    borderWidth: 1,
+    borderRadius: 18,
+    padding: 18,
+    gap: 14,
+  },
+  deleteModalHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  deleteModalIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteModalActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   warningBox: { flexDirection: 'row', gap: 8, borderWidth: 1, borderRadius: 10, padding: 11 },
   warningBoxText: { flex: 1, fontSize: 11, fontWeight: '600', lineHeight: 16 },
   footer: { textAlign: 'center', fontSize: 10.5, fontWeight: '500', marginTop: 4 },
