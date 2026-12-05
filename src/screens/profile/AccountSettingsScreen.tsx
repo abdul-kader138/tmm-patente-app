@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -8,7 +8,6 @@ import {
   ScrollView,
   Share,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   TextInputProps,
@@ -23,8 +22,10 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Clipboard from 'expo-clipboard';
 import { SvgXml } from 'react-native-svg';
 import QRCode from 'react-native-qrcode-svg';
-import { ColorScheme } from '../../theme/colors';
+import { PhoneInputField } from '../../components/PhoneInputField';
 import { useTheme } from '../../theme/ThemeContext';
+import { LedgerPalette, cardShadow, getLedgerPalette } from '../../theme/ledger';
+import { BackendLocale } from '../../api/types';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { RootStackParamList } from '../../navigation/types';
@@ -47,141 +48,153 @@ import {
 } from '../../api/accountApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
+type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
+const LOCALES: { code: BackendLocale; label: string }[] = [
+  { code: 'en', label: 'English' },
+  { code: 'bn', label: 'বাংলা' },
+  { code: 'it', label: 'Italiano' },
+];
+
 /* -------------------------------------------------------------------------- */
-/* Small building blocks                                                      */
+/* Building blocks                                                            */
 /* -------------------------------------------------------------------------- */
 
-interface FormFieldProps {
+interface FieldProps {
   label: string;
+  icon: IoniconName;
   value: string;
-  onChangeText: (text: string) => void;
-  colors: ColorScheme;
+  onChangeText: (value: string) => void;
+  p: LedgerPalette;
   placeholder?: string;
   keyboardType?: TextInputProps['keyboardType'];
   autoCapitalize?: TextInputProps['autoCapitalize'];
-  secureTextEntry?: boolean;
+  secure?: boolean;
+  secureVisible?: boolean;
+  onToggleSecure?: () => void;
   maxLength?: number;
-  editable?: boolean;
 }
 
-const FormField: React.FC<FormFieldProps> = ({
+const Field: React.FC<FieldProps> = ({
   label,
+  icon,
   value,
   onChangeText,
-  colors,
+  p,
   placeholder,
   keyboardType,
   autoCapitalize,
-  secureTextEntry,
+  secure = false,
+  secureVisible = false,
+  onToggleSecure,
   maxLength,
-  editable = true,
 }) => (
-  <View style={styles.field}>
-    <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>{label}</Text>
-    <TextInput
-      value={value}
-      onChangeText={onChangeText}
-      placeholder={placeholder}
-      placeholderTextColor={colors.textMuted}
-      keyboardType={keyboardType}
-      autoCapitalize={autoCapitalize ?? 'none'}
-      autoCorrect={false}
-      secureTextEntry={secureTextEntry}
-      maxLength={maxLength}
-      editable={editable}
-      selectionColor={colors.primary}
+  <View style={styles.fieldGroup}>
+    <Text style={[styles.inputLabel, { color: p.textSecondary }]}>{label}</Text>
+    <View
       style={[
-        styles.input,
-        {
-          backgroundColor: colors.cardHighlight,
-          borderColor: colors.border,
-          color: colors.textPrimary,
-          opacity: editable ? 1 : 0.6,
-        },
+        styles.inputContainer,
+        { backgroundColor: p.surface, borderColor: p.border },
       ]}
-    />
+    >
+      <Ionicons name={icon} size={18} color={p.textMuted} style={styles.fieldIcon} />
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={p.textMuted}
+        keyboardType={keyboardType}
+        autoCapitalize={autoCapitalize ?? 'none'}
+        autoCorrect={false}
+        secureTextEntry={secure && !secureVisible}
+        maxLength={maxLength}
+        selectionColor={p.signal}
+        style={[styles.input, { color: p.textMain }]}
+      />
+      {secure && onToggleSecure ? (
+        <TouchableOpacity
+          onPress={onToggleSecure}
+          style={styles.eyeBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole={'button'}
+          accessibilityLabel={secureVisible ? 'Hide password' : 'Show password'}
+        >
+          <Ionicons
+            name={secureVisible ? 'eye-off-outline' : 'eye-outline'}
+            size={18}
+            color={p.textMuted}
+          />
+        </TouchableOpacity>
+      ) : null}
+    </View>
   </View>
 );
 
-interface ActionButtonProps {
+interface LedgerButtonProps {
   label: string;
   onPress: () => void;
-  colors: ColorScheme;
+  p: LedgerPalette;
   loading?: boolean;
   disabled?: boolean;
   tone?: 'primary' | 'danger' | 'ghost';
+  icon?: IoniconName;
 }
 
-const ActionButton: React.FC<ActionButtonProps> = ({
+const LedgerButton: React.FC<LedgerButtonProps> = ({
   label,
   onPress,
-  colors,
+  p,
   loading = false,
   disabled = false,
   tone = 'primary',
+  icon,
 }) => {
-  const isGhost = tone === 'ghost';
-  const isDanger = tone === 'danger';
-  const tint = isGhost ? colors.textPrimary : '#FFFFFF';
-
+  const inactive = disabled || loading;
+  const background =
+    tone === 'ghost' ? 'transparent' : tone === 'danger' ? p.dangerButton : p.signal;
+  const border = tone === 'ghost' ? p.border : background;
+  const tint = tone === 'ghost' ? p.textSecondary : '#FFFFFF';
   return (
     <TouchableOpacity
       onPress={onPress}
-      disabled={disabled || loading}
+      disabled={inactive}
       activeOpacity={0.85}
-      accessibilityRole="button"
+      accessibilityRole={'button'}
       accessibilityLabel={label}
       style={[
-        styles.actionButton,
-        {
-          backgroundColor: isGhost ? 'transparent' : isDanger ? colors.error : colors.primary,
-          borderColor: isGhost ? colors.border : isDanger ? colors.error : colors.primary,
-          opacity: disabled ? 0.55 : 1,
-        },
+        styles.ledgerButton,
+        { backgroundColor: background, borderColor: border, opacity: inactive ? 0.55 : 1 },
       ]}
     >
       {loading ? (
         <ActivityIndicator color={tint} />
       ) : (
-        <Text style={[styles.actionButtonText, { color: tint }]}>{label}</Text>
+        <>
+          {icon ? (
+            <Ionicons name={icon} size={17} color={tint} style={styles.buttonIcon} />
+          ) : null}
+          <Text style={[styles.ledgerButtonText, { color: tint }]}>{label}</Text>
+        </>
       )}
     </TouchableOpacity>
   );
 };
 
-interface SectionProps {
-  title: string;
-  children: React.ReactNode;
-  colors: ColorScheme;
-  style?: object;
-}
-
-const Section: React.FC<SectionProps> = ({ title, children, colors, style }) => (
-  <View style={[styles.section, style]}>
-    <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>{title}</Text>
-    <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-      {children}
-    </View>
-  </View>
-);
-
 /* -------------------------------------------------------------------------- */
 /* Screen                                                                     */
 /* -------------------------------------------------------------------------- */
 
-type TwoFactorStep = 'idle' | 'setup' | 'codes' | 'regenerate' | 'disable';
-
 export const AccountSettingsScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
-  const { colors } = useTheme();
-  const { user, applyAccountProfile, logout } = useAuth();
-  const { showError, showInfo, showSuccess } = useToast();
+  const { isDark } = useTheme();
+  const p = getLedgerPalette(isDark);
+  const { user, applyAccountProfile, logout, resendVerification } = useAuth();
+  const { showConfirm, showError, showInfo, showSuccess } = useToast();
 
-  const { data: profile, loading, error, refresh } = useApiResource<AccountProfile>(
+  const { data: accountData, loading, error, refresh } = useApiResource<AccountProfile>(
     getAccountProfile,
     { refetchOnFocus: false },
   );
@@ -191,73 +204,100 @@ export const AccountSettingsScreen: React.FC = () => {
   const [lastName, setLastName] = useState(user?.last_name ?? '');
   const [email, setEmail] = useState(user?.email ?? '');
   const [phone, setPhone] = useState(user?.phone ?? '');
-  const [marketingOptIn, setMarketingOptIn] = useState(Boolean(user?.marketing_opt_in));
+  const [locale, setLocale] = useState<BackendLocale>(user?.locale ?? 'en');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [resending, setResending] = useState(false);
   const syncedKeyRef = useRef('');
 
-  const [avatarFailed, setAvatarFailed] = useState(false);
+  /* ---- avatar ---- */
+  const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
-  /** Set right after an upload/remove so the new URL wins over the cached profile. */
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [avatarOverride, setAvatarOverride] = useState<string | null | undefined>(undefined);
 
-  /* ---- password form ---- */
+  /* ---- password ---- */
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
 
-  /* ---- data & privacy ---- */
+  /* ---- privacy & data ---- */
   const [exporting, setExporting] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  /* ---- two-factor modal ---- */
-  const [twoFactorOpen, setTwoFactorOpen] = useState(false);
-  const [twoFactorStep, setTwoFactorStep] = useState<TwoFactorStep>('idle');
+  /* ---- two-factor ---- */
   const [twoFactorSetup, setTwoFactorSetup] = useState<TwoFactorSetup | null>(null);
+  const [twoFactorLoading, setTwoFactorLoading] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState('');
-  const [twoFactorPassword, setTwoFactorPassword] = useState('');
-  const [twoFactorCodes, setTwoFactorCodes] = useState<string[]>([]);
-  const [twoFactorMessage, setTwoFactorMessage] = useState('');
   const [twoFactorBusy, setTwoFactorBusy] = useState(false);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [codesCopied, setCodesCopied] = useState(false);
+  const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [regeneratePassword, setRegeneratePassword] = useState('');
+  const [showRegeneratePassword, setShowRegeneratePassword] = useState(false);
+  const [disableOpen, setDisableOpen] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
+  const [showDisablePassword, setShowDisablePassword] = useState(false);
 
-  const twoFactorEnabled = Boolean(profile?.two_factor_enabled);
-  const avatarUri =
-    avatarFailed
-      ? null
-      : avatarOverride !== undefined
-        ? avatarOverride
-        : profile?.avatar_url ?? user?.avatar_url ?? null;
+  const profile = accountData ?? user ?? null;
+  // Session copy wins here so toggling 2FA updates the card immediately.
+  const twoFactorEnabled = Boolean(user?.two_factor_enabled);
+  const emailVerified = Boolean(user?.email_verified);
+  const avatarUri = avatarFailed
+    ? null
+    : avatarOverride !== undefined
+      ? avatarOverride
+      : profile?.avatar_url ?? user?.avatar_url ?? null;
   const displayName =
-    (firstName.trim() + ' ' + lastName.trim()).trim() ||
-    profile?.name ||
-    user?.name ||
-    'Your account';
+    (firstName.trim() + ' ' + lastName.trim()).trim() || profile?.name || 'Your account';
+  const initials = displayName
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join('') || 'U';
+
+  const hasMinLength = newPassword.length >= 8;
+  const passwordsMatch = newPassword.length > 0 && newPassword === confirmPassword;
+  const canChangePassword =
+    currentPassword.length > 0 && hasMinLength && passwordsMatch && !savingPassword;
 
   useEffect(() => {
     setAvatarFailed(false);
   }, [profile?.avatar_url]);
 
+  // Keep the cached session aligned with the canonical account payload.
   useEffect(() => {
-    if (!profile) return;
+    if (!accountData) return;
+    void applyAccountProfile(accountData);
+  }, [accountData, applyAccountProfile]);
+
+  // Hydrate the form whenever the server copy changes (never while typing).
+  useEffect(() => {
+    const source = accountData ?? user;
+    if (!source) return;
     const key = [
-      profile.id,
-      profile.first_name,
-      profile.last_name,
-      profile.email,
-      profile.phone ?? '',
-      profile.avatar_url ?? '',
-      String(profile.two_factor_enabled),
+      source.id,
+      source.first_name,
+      source.last_name,
+      source.email,
+      source.phone ?? '',
+      source.locale ?? '',
     ].join('|');
     if (syncedKeyRef.current === key) return;
     syncedKeyRef.current = key;
-    setFirstName(profile.first_name ?? '');
-    setLastName(profile.last_name ?? '');
-    setEmail(profile.email ?? '');
-    setPhone(profile.phone ?? '');
-    setMarketingOptIn(Boolean(profile.marketing_opt_in));
-  }, [profile]);
+    setFirstName(source.first_name ?? '');
+    setLastName(source.last_name ?? '');
+    setEmail(source.email ?? '');
+    setPhone(source.phone ?? '');
+    setLocale(source.locale ?? 'en');
+  }, [accountData, user]);
 
   /* ---- profile actions ---- */
   const handleSaveProfile = useCallback(async () => {
@@ -275,6 +315,7 @@ export const AccountSettingsScreen: React.FC = () => {
       return;
     }
 
+    const emailChanged = mail.toLowerCase() !== (user?.email ?? '').toLowerCase();
     setSavingProfile(true);
     try {
       const updated = await updateAccountProfile({
@@ -282,11 +323,15 @@ export const AccountSettingsScreen: React.FC = () => {
         last_name: last,
         email: mail,
         phone: phone.trim() || null,
-        marketing_opt_in: marketingOptIn,
+        locale,
       });
       await applyAccountProfile(updated);
       void refresh();
-      showSuccess('Your profile has been updated.', 'Profile saved');
+      if (emailChanged) {
+        showInfo('We sent a verification link to the new address.', 'Email updated');
+      } else {
+        showSuccess('Your profile has been updated.', 'Profile saved');
+      }
     } catch (err) {
       showError(
         err instanceof ApiError ? err.message : 'Could not save your profile. Please try again.',
@@ -300,15 +345,58 @@ export const AccountSettingsScreen: React.FC = () => {
     email,
     firstName,
     lastName,
-    marketingOptIn,
+    locale,
     phone,
     refresh,
     savingProfile,
     showError,
+    showInfo,
     showSuccess,
+    user?.email,
   ]);
 
+  const handleResendEmail = useCallback(async () => {
+    if (resending) return;
+    setResending(true);
+    try {
+      const result = await resendVerification();
+      if (result.ok) {
+        showSuccess(
+          result.message || 'Verification link sent to your inbox.',
+          'Check your email',
+        );
+      } else {
+        showError(result.error || 'Could not resend the verification email.', 'Resend failed');
+      }
+    } finally {
+      setResending(false);
+    }
+  }, [resending, resendVerification, showError, showSuccess]);
+
+  const uploadPickedAvatar = useCallback(
+    async (uri: string) => {
+      setAvatarBusy(true);
+      try {
+        const updated = await uploadAvatar(uri);
+        await applyAccountProfile(updated);
+        setAvatarOverride(updated.avatar_url ?? null);
+        setAvatarFailed(false);
+        void refresh();
+        showSuccess('Your profile photo has been updated.', 'Photo saved');
+      } catch (err) {
+        showError(
+          err instanceof ApiError ? err.message : 'Could not upload the photo. Please try again.',
+          'Upload failed',
+        );
+      } finally {
+        setAvatarBusy(false);
+      }
+    },
+    [applyAccountProfile, refresh, showError, showSuccess],
+  );
+
   const handlePickAvatar = useCallback(async () => {
+    setAvatarSheetVisible(false);
     if (avatarBusy) return;
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -323,25 +411,36 @@ export const AccountSettingsScreen: React.FC = () => {
         quality: 0.85,
       });
       if (result.canceled || !result.assets?.length) return;
-
-      setAvatarBusy(true);
-      const updated = await uploadAvatar(result.assets[0].uri);
-      await applyAccountProfile(updated);
-      setAvatarOverride(updated.avatar_url ?? null);
-      setAvatarFailed(false);
-      void refresh();
-      showSuccess('Your profile photo has been updated.', 'Photo saved');
-    } catch (err) {
-      showError(
-        err instanceof ApiError ? err.message : 'Could not upload the photo. Please try again.',
-        'Upload failed',
-      );
-    } finally {
-      setAvatarBusy(false);
+      await uploadPickedAvatar(result.assets[0].uri);
+    } catch {
+      showError('Could not open the photo library. Please try again.', 'Gallery unavailable');
     }
-  }, [applyAccountProfile, avatarBusy, refresh, showError, showInfo, showSuccess]);
+  }, [avatarBusy, showError, showInfo, uploadPickedAvatar]);
+
+  const handleTakeAvatar = useCallback(async () => {
+    setAvatarSheetVisible(false);
+    if (avatarBusy) return;
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) {
+        showInfo('Allow camera access to take your profile picture.', 'Permission needed');
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      await uploadPickedAvatar(result.assets[0].uri);
+    } catch {
+      showError('Could not open the camera. Please try again.', 'Camera unavailable');
+    }
+  }, [avatarBusy, showError, showInfo, uploadPickedAvatar]);
 
   const handleRemoveAvatar = useCallback(async () => {
+    setAvatarSheetVisible(false);
     if (avatarBusy || !avatarUri) return;
     setAvatarBusy(true);
     try {
@@ -427,21 +526,10 @@ export const AccountSettingsScreen: React.FC = () => {
     }
   }, [exporting, showError, showInfo, showSuccess]);
 
-  const openDelete = useCallback(() => {
-    setDeletePassword('');
-    setDeleteOpen(true);
-  }, []);
-
-  const handleDeleteAccount = useCallback(async () => {
-    if (deleting) return;
-    if (!deletePassword) {
-      showError('Enter your password to confirm.', 'Password required');
-      return;
-    }
+  const runDeleteAccount = useCallback(async () => {
     setDeleting(true);
     try {
       const message = await deleteAccount(deletePassword);
-      setDeleteOpen(false);
       setDeletePassword('');
       showSuccess(message, 'Account deleted');
       await logout();
@@ -454,48 +542,69 @@ export const AccountSettingsScreen: React.FC = () => {
     } finally {
       setDeleting(false);
     }
-  }, [deletePassword, deleting, logout, navigation, showError, showSuccess]);
+  }, [deletePassword, logout, navigation, showError, showSuccess]);
+
+  const handleDeleteAccount = useCallback(() => {
+    if (deleting) return;
+    if (!deletePassword) {
+      showError('Enter your password to confirm.', 'Password required');
+      return;
+    }
+    showConfirm({
+      title: 'Permanently delete account?',
+      message:
+        'Your profile is anonymised, progress and certificates are unlinked. This action cannot be undone.',
+      confirmText: 'Delete account',
+      cancelText: 'Cancel',
+      onConfirm: () => {
+        void runDeleteAccount();
+      },
+    });
+  }, [deletePassword, deleting, runDeleteAccount, showConfirm, showError]);
 
   /* ---- two-factor ---- */
-  const resetTwoFactor = useCallback(() => {
-    setTwoFactorStep('idle');
-    setTwoFactorSetup(null);
-    setTwoFactorCode('');
-    setTwoFactorPassword('');
-    setTwoFactorCodes([]);
-    setTwoFactorMessage('');
-  }, []);
-
-  const openTwoFactor = useCallback(() => {
-    resetTwoFactor();
-    setTwoFactorOpen(true);
-  }, [resetTwoFactor]);
-
-  const closeTwoFactor = useCallback(() => {
-    setTwoFactorOpen(false);
-    resetTwoFactor();
-  }, [resetTwoFactor]);
-
-  const handleStartTwoFactor = useCallback(async () => {
-    if (twoFactorBusy) return;
-    setTwoFactorBusy(true);
+  const loadTwoFactorSetup = useCallback(async () => {
+    if (twoFactorLoading) return;
+    setTwoFactorLoading(true);
     try {
       const setup = await setupTwoFactor();
       setTwoFactorSetup(setup);
-      setTwoFactorStep('setup');
+      setCopiedSecret(false);
+      setTwoFactorCode('');
     } catch (err) {
       showError(
-        err instanceof ApiError ? err.message : 'Could not start two-factor setup.',
-        'Setup failed',
+        err instanceof ApiError ? err.message : 'Could not start the two-factor setup.',
+        '2FA setup failed',
       );
     } finally {
-      setTwoFactorBusy(false);
+      setTwoFactorLoading(false);
     }
-  }, [showError, twoFactorBusy]);
+  }, [showError, twoFactorLoading]);
+
+  // The reference flow opens straight into the QR step when 2FA is off.
+  const autoSetupRef = useRef(false);
+  useEffect(() => {
+    if (autoSetupRef.current || !user || twoFactorEnabled) return;
+    autoSetupRef.current = true;
+    void loadTwoFactorSetup();
+  }, [loadTwoFactorSetup, twoFactorEnabled, user]);
+
+  const handleCopySecret = useCallback(async () => {
+    if (!twoFactorSetup?.secret) return;
+    await Clipboard.setStringAsync(twoFactorSetup.secret);
+    setCopiedSecret(true);
+  }, [twoFactorSetup?.secret]);
+
+  const handleCopyCodes = useCallback(async () => {
+    if (!recoveryCodes.length) return;
+    await Clipboard.setStringAsync(recoveryCodes.join('\n'));
+    setCodesCopied(true);
+    showInfo('Backup codes copied to the clipboard.', 'Codes copied');
+  }, [recoveryCodes, showInfo]);
 
   const handleConfirmTwoFactor = useCallback(async () => {
-    if (twoFactorBusy || !twoFactorSetup) return;
-    const code = twoFactorCode.replace(/\s+/g, '');
+    if (!twoFactorSetup || twoFactorBusy) return;
+    const code = twoFactorCode.replace(/[^0-9]/g, '');
     if (code.length < 6) {
       showError('Enter the 6-digit code from your authenticator app.', 'Invalid code');
       return;
@@ -503,13 +612,13 @@ export const AccountSettingsScreen: React.FC = () => {
     setTwoFactorBusy(true);
     try {
       const result = await confirmTwoFactor(twoFactorSetup.secret, code);
-      setTwoFactorCodes(result.recoveryCodes);
-      setTwoFactorMessage(result.message);
+      setRecoveryCodes(result.recoveryCodes);
       setTwoFactorCode('');
-      setTwoFactorStep('codes');
+      setTwoFactorSetup(null);
+      setCodesCopied(false);
       await applyAccountProfile({ two_factor_enabled: true });
       void refresh();
-      showSuccess('Two-factor authentication is now on.', '2FA enabled');
+      showSuccess(result.message || 'Two-factor authentication is now enabled.', '2FA enabled');
     } catch (err) {
       showError(
         err instanceof ApiError ? err.message : 'Could not verify the code. Please try again.',
@@ -518,899 +627,1434 @@ export const AccountSettingsScreen: React.FC = () => {
     } finally {
       setTwoFactorBusy(false);
     }
-  }, [applyAccountProfile, refresh, showError, showSuccess, twoFactorBusy, twoFactorCode, twoFactorSetup]);
+  }, [
+    applyAccountProfile,
+    refresh,
+    showError,
+    showSuccess,
+    twoFactorBusy,
+    twoFactorCode,
+    twoFactorSetup,
+  ]);
 
   const handleRegenerateCodes = useCallback(async () => {
     if (twoFactorBusy) return;
-    if (!twoFactorPassword) {
-      showError('Enter your account password.', 'Password required');
+    if (!regeneratePassword) {
+      showError('Enter your account password to continue.', 'Password required');
       return;
     }
     setTwoFactorBusy(true);
     try {
-      const result = await regenerateRecoveryCodes(twoFactorPassword);
-      setTwoFactorCodes(result.recoveryCodes);
-      setTwoFactorMessage(result.message);
-      setTwoFactorPassword('');
-      setTwoFactorStep('codes');
-      showSuccess('New recovery codes generated.', 'Recovery codes');
+      const result = await regenerateRecoveryCodes(regeneratePassword);
+      setRecoveryCodes(result.recoveryCodes);
+      setRegenerateOpen(false);
+      setRegeneratePassword('');
+      setCodesCopied(false);
+      showSuccess(result.message || 'New backup codes generated.', 'Codes regenerated');
     } catch (err) {
       showError(
-        err instanceof ApiError ? err.message : 'Could not generate recovery codes.',
-        'Request failed',
+        err instanceof ApiError ? err.message : 'Could not regenerate the backup codes.',
+        'Regenerate failed',
       );
     } finally {
       setTwoFactorBusy(false);
     }
-  }, [showError, showSuccess, twoFactorBusy, twoFactorPassword]);
+  }, [regeneratePassword, showError, showSuccess, twoFactorBusy]);
 
   const handleDisableTwoFactor = useCallback(async () => {
     if (twoFactorBusy) return;
-    if (!twoFactorPassword) {
-      showError('Enter your account password.', 'Password required');
+    if (!disablePassword) {
+      showError('Enter your account password to continue.', 'Password required');
       return;
     }
     setTwoFactorBusy(true);
     try {
-      const message = await disableTwoFactor(twoFactorPassword);
+      const message = await disableTwoFactor(disablePassword);
+      setDisableOpen(false);
+      setDisablePassword('');
+      setRecoveryCodes([]);
+      setTwoFactorSetup(null);
       await applyAccountProfile({ two_factor_enabled: false });
       void refresh();
-      closeTwoFactor();
       showSuccess(message, '2FA disabled');
     } catch (err) {
       showError(
         err instanceof ApiError ? err.message : 'Could not disable two-factor authentication.',
-        'Request failed',
+        'Disable failed',
       );
     } finally {
       setTwoFactorBusy(false);
     }
-  }, [applyAccountProfile, closeTwoFactor, refresh, showError, showSuccess, twoFactorBusy, twoFactorPassword]);
+  }, [
+    applyAccountProfile,
+    disablePassword,
+    refresh,
+    showError,
+    showSuccess,
+    twoFactorBusy,
+  ]);
 
-  const copyToClipboard = useCallback(
-    async (value: string, label: string) => {
-      if (!value) return;
-      await Clipboard.setStringAsync(value);
-      showInfo(label + ' copied to the clipboard.', 'Copied');
-    },
-    [showInfo],
-  );
-
-  const otpauthUri = useMemo(() => {
-    if (!twoFactorSetup) return '';
-    const label = encodeURIComponent('TMM Patente:' + (profile?.email ?? 'learner'));
-    const issuer = encodeURIComponent('TMM Patente');
-    return (
-      'otpauth://totp/' +
-      label +
+  const qrSvg = twoFactorSetup?.qrCodeSvg?.trim() ?? '';
+  const otpauthUri = twoFactorSetup
+    ? 'otpauth://totp/TMM%20Patente:' +
+      encodeURIComponent(user?.email ?? 'learner') +
       '?secret=' +
       encodeURIComponent(twoFactorSetup.secret) +
-      '&issuer=' +
-      issuer +
-      '&algorithm=SHA1&digits=6&period=30'
-    );
-  }, [profile?.email, twoFactorSetup]);
+      '&issuer=TMM%20Patente'
+    : '';
 
-  const recoveryCodesText = useMemo(() => twoFactorCodes.join('\n'), [twoFactorCodes]);
+  /* ------------------------------------------------------------------------ */
+  /* Render                                                                   */
+  /* ------------------------------------------------------------------------ */
+
+  const headerNode = (
+    <View style={[styles.headerBar, { backgroundColor: p.surface, borderBottomColor: p.border }]}>
+      <TouchableOpacity
+        style={[styles.backButton, { backgroundColor: p.surfaceElevated }]}
+        onPress={() => navigation.goBack()}
+        activeOpacity={0.8}
+        accessibilityRole={'button'}
+        accessibilityLabel={'Go back'}
+      >
+        <Ionicons name={'arrow-back'} size={20} color={p.textMain} />
+      </TouchableOpacity>
+      <View style={styles.headerTitleGroup}>
+        <Text style={[styles.headerTitle, { color: p.textMain }]}>Account & Security</Text>
+        <Text style={[styles.headerSubtitle, { color: p.textSecondary }]}>Profile, password and 2FA</Text>
+      </View>
+      <View
+        style={[
+          styles.statusPill,
+          { backgroundColor: emailVerified ? p.emeraldTint : p.amberTint },
+        ]}
+      >
+        <View
+          style={[styles.statusDot, { backgroundColor: emailVerified ? p.emerald : p.amber }]}
+        />
+        <Text
+          style={[styles.statusPillText, { color: emailVerified ? p.emerald : p.amber }]}
+        >
+          {emailVerified ? 'VERIFIED' : 'PENDING'}
+        </Text>
+      </View>
+    </View>
+  );
+
+  if (!user) {
+    return (
+      <SafeAreaView
+        style={[styles.safeArea, { backgroundColor: p.canvas }]}
+        edges={['top', 'left', 'right']}
+      >
+        {headerNode}
+        <View style={styles.stateWrap}>
+          <View
+            style={[styles.stateCard, { backgroundColor: p.surface, borderColor: p.border }]}
+          >
+            <View style={[styles.stateIcon, { backgroundColor: p.signalTint }]}>
+              <Ionicons name={'person-circle-outline'} size={34} color={p.signal} />
+            </View>
+            <Text style={[styles.stateTitle, { color: p.textMain }]}>
+              Sign in to manage your account
+            </Text>
+            <Text style={[styles.stateBody, { color: p.textSecondary }]}>
+              Profile details, password and two-factor settings live here.
+            </Text>
+            <LedgerButton
+              label={'Go back'}
+              icon={'arrow-back'}
+              onPress={() => navigation.goBack()}
+              p={p}
+            />
+          </View>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { borderBottomColor: colors.borderLight }]}>
-        <TouchableOpacity
-          style={styles.headerButton}
-          onPress={() => navigation.goBack()}
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>Account & security</Text>
-        <View style={styles.headerButton} />
-      </View>
-
+    <SafeAreaView
+      style={[styles.safeArea, { backgroundColor: p.canvas }]}
+      edges={['top', 'left', 'right']}
+    >
+      {headerNode}
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
         <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
+          style={styles.flex}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps={'handled'}
           showsVerticalScrollIndicator={false}
         >
-          {loading && !profile ? (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator color={colors.primary} />
-              <Text style={[styles.loadingText, { color: colors.textMuted }]}>Loading your profile...</Text>
+          {error ? (
+            <View
+              style={[
+                styles.errorBanner,
+                { backgroundColor: p.dangerSurface, borderColor: p.dangerBorder },
+              ]}
+            >
+              <Ionicons name={'alert-circle-outline'} size={16} color={p.dangerText} />
+              <Text style={[styles.errorBannerText, { color: p.dangerText }]}>{error}</Text>
+              <TouchableOpacity
+                onPress={() => void refresh()}
+                accessibilityRole={'button'}
+                accessibilityLabel={'Retry loading your account'}
+              >
+                <Text style={[styles.errorRetry, { color: p.dangerText }]}>RETRY</Text>
+              </TouchableOpacity>
             </View>
           ) : null}
 
-          {error ? (
-            <TouchableOpacity
-              onPress={() => void refresh()}
-              style={[styles.errorBar, { backgroundColor: colors.errorLight, borderColor: colors.error }]}
-              accessibilityRole="button"
-              accessibilityLabel="Retry loading the profile"
-            >
-              <Ionicons name="cloud-offline-outline" size={16} color={colors.error} />
-              <Text style={[styles.errorText, { color: colors.error }]} numberOfLines={3}>
-                {error}
+          {loading && !accountData ? (
+            <View style={styles.loadingRow}>
+              <ActivityIndicator size={'small'} color={p.signal} />
+              <Text style={[styles.loadingText, { color: p.textMuted }]}>
+                Loading your account...
               </Text>
-              <Text style={[styles.errorRetry, { color: colors.error }]}>Retry</Text>
-            </TouchableOpacity>
+            </View>
           ) : null}
 
-          {/* Avatar */}
-          <Section title="PROFILE PHOTO" colors={colors}>
-            <View style={styles.avatarRow}>
-              <View style={[styles.avatarWrap, { backgroundColor: colors.primaryLight }]}>
-                {avatarUri ? (
+          {/* Identity -------------------------------------------------------- */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: p.surface, borderColor: p.border },
+              cardShadow(2, isDark),
+            ]}
+          >
+            <View style={styles.identityRow}>
+              <TouchableOpacity
+                style={styles.avatarWrap}
+                onPress={() => setAvatarSheetVisible(true)}
+                activeOpacity={0.85}
+                accessibilityRole={'button'}
+                accessibilityLabel={'Change profile photo'}
+              >
+                {avatarUri && !avatarFailed ? (
                   <Image
                     source={{ uri: avatarUri }}
                     style={styles.avatarImage}
                     onError={() => setAvatarFailed(true)}
                   />
                 ) : (
-                  <Text style={[styles.avatarInitials, { color: colors.primary }]}>
-                    {displayName
-                      .split(/\s+/)
-                      .slice(0, 2)
-                      .map((part) => part.charAt(0).toUpperCase())
-                      .join('') || 'U'}
-                  </Text>
+                  <View style={[styles.avatarFallback, { backgroundColor: p.signalTint }]}>
+                    <Text style={[styles.avatarInitials, { color: p.signal }]}>{initials}</Text>
+                  </View>
                 )}
                 {avatarBusy ? (
-                  <View style={styles.avatarOverlay}>
-                    <ActivityIndicator color="#FFFFFF" />
+                  <View style={styles.avatarBusyOverlay}>
+                    <ActivityIndicator size={'small'} color={'#FFFFFF'} />
                   </View>
                 ) : null}
-              </View>
-              <View style={styles.avatarInfo}>
-                <Text style={[styles.avatarName, { color: colors.textPrimary }]} numberOfLines={1}>
+                <View
+                  style={[
+                    styles.cameraBadge,
+                    { backgroundColor: p.signal, borderColor: p.surface },
+                  ]}
+                >
+                  <Ionicons name={'camera'} size={11} color={'#FFFFFF'} />
+                </View>
+              </TouchableOpacity>
+              <View style={styles.identityInfo}>
+                <Text
+                  style={[styles.identityName, { color: p.textMain }]}
+                  numberOfLines={1}
+                >
                   {displayName}
                 </Text>
-                <Text style={[styles.avatarSub, { color: colors.textMuted }]} numberOfLines={2}>
-                  JPG, PNG or WEBP up to 5 MB. A square photo works best.
+                <View style={styles.identityMetaRow}>
+                  <View
+                    style={[
+                      styles.tierPill,
+                      { backgroundColor: p.signalTint, borderColor: p.signalTintBorder },
+                    ]}
+                  >
+                    <Text style={[styles.tierPillText, { color: p.signal }]}>STUDENT</Text>
+                  </View>
+                  <Text
+                    style={[styles.identityId, { color: p.textMuted }]}
+                    numberOfLines={1}
+                  >
+                    {'ID ' + (profile?.id ?? '-')}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.identityEmail, { color: p.textSecondary }]}
+                  numberOfLines={1}
+                >
+                  {email || 'No email yet'}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity
+              style={[styles.changePhotoBtn, { borderTopColor: p.borderSoft }]}
+              onPress={() => setAvatarSheetVisible(true)}
+              activeOpacity={0.7}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Change profile photo'}
+            >
+              <Ionicons name={'camera-outline'} size={15} color={p.signal} />
+              <Text style={[styles.changePhotoText, { color: p.signal }]}>
+                {avatarBusy ? 'Uploading photo...' : 'Change photo'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Basic details --------------------------------------------------- */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: p.surface, borderColor: p.border },
+              cardShadow(1, isDark),
+            ]}
+          >
+            <View style={styles.cardHeader}>
+              <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
+                <Ionicons name={'person-outline'} size={18} color={p.signal} />
+              </View>
+              <View style={styles.cardHeaderText}>
+                <Text style={[styles.cardTitle, { color: p.textMain }]}>Basic details</Text>
+                <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
+                  Shown on certificates and invoices
                 </Text>
               </View>
             </View>
 
-            <View style={styles.avatarActions}>
-              <ActionButton
-                label={avatarUri ? 'Change photo' : 'Upload photo'}
-                onPress={() => void handlePickAvatar()}
-                loading={avatarBusy}
-                colors={colors}
-                tone="primary"
-              />
-              {avatarUri ? (
-                <ActionButton
-                  label="Remove"
-                  onPress={() => void handleRemoveAvatar()}
-                  disabled={avatarBusy}
-                  colors={colors}
-                  tone="ghost"
+            <View style={styles.nameRow}>
+              <View style={styles.nameField}>
+                <Field
+                  label={'FIRST NAME'}
+                  icon={'person-outline'}
+                  value={firstName}
+                  onChangeText={setFirstName}
+                  placeholder={'Marco'}
+                  autoCapitalize={'words'}
+                  p={p}
                 />
-              ) : null}
-            </View>
-          </Section>
-
-          {/* Profile details */}
-          <Section title="PROFILE INFO" colors={colors}>
-            <View style={styles.twoColumns}>
-              <View style={styles.column}>
-                <FormField label="First name" value={firstName} onChangeText={setFirstName} colors={colors} autoCapitalize="words" placeholder="Ada" />
               </View>
-              <View style={styles.column}>
-                <FormField label="Last name" value={lastName} onChangeText={setLastName} colors={colors} autoCapitalize="words" placeholder="Lovelace" />
+              <View style={styles.nameField}>
+                <Field
+                  label={'LAST NAME'}
+                  icon={'person-outline'}
+                  value={lastName}
+                  onChangeText={setLastName}
+                  placeholder={'Rossi'}
+                  autoCapitalize={'words'}
+                  p={p}
+                />
               </View>
-            </View>
-            <FormField
-              label="Email"
-              value={email}
-              onChangeText={setEmail}
-              colors={colors}
-              keyboardType="email-address"
-              placeholder="you@example.com"
-            />
-            <FormField
-              label="Phone"
-              value={phone}
-              onChangeText={setPhone}
-              colors={colors}
-              keyboardType="phone-pad"
-              placeholder="+39 ..."
-            />
-
-            <View style={[styles.switchRow, { borderTopColor: colors.borderLight }]}>
-              <View style={styles.switchTextWrap}>
-                <Text style={[styles.switchTitle, { color: colors.textPrimary }]}>Product updates</Text>
-                <Text style={[styles.switchSub, { color: colors.textMuted }]}>Occasional emails about new lessons and features.</Text>
-              </View>
-              <Switch
-                value={marketingOptIn}
-                onValueChange={setMarketingOptIn}
-                trackColor={{ false: colors.indicatorInactive, true: colors.primary }}
-                thumbColor="#FFFFFF"
-                ios_backgroundColor={colors.indicatorInactive}
-              />
             </View>
 
-            <ActionButton
-              label="Save profile"
-              onPress={() => void handleSaveProfile()}
-              loading={savingProfile}
-              disabled={savingProfile}
-              colors={colors}
-            />
-          </Section>
-
-          {/* Password */}
-          <Section title="CHANGE PASSWORD" colors={colors}>
-            <FormField
-              label="Current password"
-              value={currentPassword}
-              onChangeText={setCurrentPassword}
-              colors={colors}
-              secureTextEntry
-              placeholder="Your current password"
-            />
-            <FormField
-              label="New password"
-              value={newPassword}
-              onChangeText={setNewPassword}
-              colors={colors}
-              secureTextEntry
-              placeholder="At least 8 characters"
-            />
-            <FormField
-              label="Confirm new password"
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              colors={colors}
-              secureTextEntry
-              placeholder="Repeat the new password"
-            />
-            <ActionButton
-              label="Update password"
-              onPress={() => void handleChangePassword()}
-              loading={savingPassword}
-              disabled={savingPassword}
-              colors={colors}
-            />
-          </Section>
-
-          {/* Two-factor */}
-          <Section title="TWO-FACTOR AUTHENTICATION" colors={colors}>
-            <View style={styles.statusRow}>
+            <View style={styles.fieldGroup}>
+              <View style={styles.labelRow}>
+                <Text style={[styles.inputLabel, { color: p.textSecondary }]}>EMAIL ADDRESS</Text>
+                {emailVerified ? (
+                  <View
+                    style={[
+                      styles.verifiedTag,
+                      { backgroundColor: p.emeraldTint, borderColor: p.emerald },
+                    ]}
+                  >
+                    <Ionicons name={'checkmark-circle'} size={12} color={p.emerald} />
+                    <Text style={[styles.verifiedTagText, { color: p.emerald }]}>VERIFIED</Text>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    onPress={() => void handleResendEmail()}
+                    disabled={resending}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityRole={'button'}
+                    accessibilityLabel={'Resend verification email'}
+                  >
+                    <Text style={[styles.resendLink, { color: p.signal }]}>
+                      {resending ? 'SENDING...' : 'RESEND LINK'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
               <View
                 style={[
-                  styles.statusPill,
-                  {
-                    backgroundColor: twoFactorEnabled ? colors.successLight : colors.chipBackground,
-                    borderColor: twoFactorEnabled ? colors.success : colors.border,
-                  },
+                  styles.inputContainer,
+                  { backgroundColor: p.surface, borderColor: p.border },
                 ]}
               >
                 <Ionicons
-                  name={twoFactorEnabled ? 'shield-checkmark-outline' : 'shield-outline'}
-                  size={15}
-                  color={twoFactorEnabled ? colors.success : colors.textMuted}
+                  name={'mail-outline'}
+                  size={18}
+                  color={p.textMuted}
+                  style={styles.fieldIcon}
                 />
-                <Text
-                  style={[
-                    styles.statusPillText,
-                    { color: twoFactorEnabled ? colors.success : colors.textMuted },
-                  ]}
-                >
-                  {twoFactorEnabled ? 'Enabled' : 'Not enabled'}
+                <TextInput
+                  value={email}
+                  onChangeText={setEmail}
+                  placeholder={'you@example.com'}
+                  placeholderTextColor={p.textMuted}
+                  keyboardType={'email-address'}
+                  autoCapitalize={'none'}
+                  autoCorrect={false}
+                  selectionColor={p.signal}
+                  style={[styles.input, { color: p.textMain }]}
+                />
+              </View>
+            </View>
+
+            <PhoneInputField
+              value={phone}
+              onChangePhone={(value) => setPhone(value.fullNumber)}
+              label={'PHONE NUMBER'}
+              placeholder={'345 678 9012'}
+              defaultCountry={'IT'}
+            />
+            <Text style={[styles.hintText, { color: p.textMuted }]}>
+              Used for TMM support calls only. Never shown publicly.
+            </Text>
+          </View>
+
+          {/* Language -------------------------------------------------------- */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: p.surface, borderColor: p.border },
+              cardShadow(1, isDark),
+            ]}
+          >
+            <View style={styles.cardHeader}>
+              <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
+                <Ionicons name={'globe-outline'} size={18} color={p.signal} />
+              </View>
+              <View style={styles.cardHeaderText}>
+                <Text style={[styles.cardTitle, { color: p.textMain }]}>Preferred language</Text>
+                <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
+                  Interface language and official notices
                 </Text>
               </View>
             </View>
-            <Text style={[styles.helperText, { color: colors.textMuted }]}>
-              {twoFactorEnabled
-                ? 'A one-time code from your authenticator app is required at every sign-in.'
-                : 'Add an authenticator app as a second step when you sign in.'}
+            <View style={styles.localeRow}>
+              {LOCALES.map((item) => {
+                const active = item.code === locale;
+                return (
+                  <TouchableOpacity
+                    key={item.code}
+                    onPress={() => setLocale(item.code)}
+                    activeOpacity={0.85}
+                    accessibilityRole={'button'}
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={'Set language to ' + item.label}
+                    style={[
+                      styles.localePill,
+                      {
+                        backgroundColor: active ? p.signalTint : p.surfaceElevated,
+                        borderColor: active ? p.signal : p.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.localePillText,
+                        { color: active ? p.signal : p.textSecondary },
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <Text style={[styles.hintText, { color: p.textMuted }]}>
+              Bengali stays available for questions and explanations.
             </Text>
-            <ActionButton
-              label={twoFactorEnabled ? 'Manage two-factor' : 'Set up two-factor'}
-              onPress={openTwoFactor}
-              colors={colors}
-              tone={twoFactorEnabled ? 'ghost' : 'primary'}
-            />
-          </Section>
+          </View>
 
-          {/* Privacy & data */}
-          <Section title="PRIVACY & DATA" colors={colors}>
+          <LedgerButton
+            label={'Save changes'}
+            icon={'checkmark'}
+            loading={savingProfile}
+            disabled={savingProfile}
+            onPress={() => void handleSaveProfile()}
+            p={p}
+          />
+
+          {/* Password ------------------------------------------------------- */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: p.surface, borderColor: p.border },
+              cardShadow(1, isDark),
+            ]}
+          >
+            <View style={styles.cardHeader}>
+              <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
+                <Ionicons name={'lock-closed-outline'} size={18} color={p.signal} />
+              </View>
+              <View style={styles.cardHeaderText}>
+                <Text style={[styles.cardTitle, { color: p.textMain }]}>Change password</Text>
+                <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
+                  You stay signed in on this device
+                </Text>
+              </View>
+            </View>
+
+            <Field
+              label={'CURRENT PASSWORD'}
+              icon={'lock-closed-outline'}
+              value={currentPassword}
+              onChangeText={setCurrentPassword}
+              placeholder={'Your current password'}
+              secure
+              secureVisible={showCurrentPassword}
+              onToggleSecure={() => setShowCurrentPassword((value) => !value)}
+              p={p}
+            />
+            <Field
+              label={'NEW PASSWORD'}
+              icon={'lock-open-outline'}
+              value={newPassword}
+              onChangeText={setNewPassword}
+              placeholder={'At least 8 characters'}
+              secure
+              secureVisible={showNewPassword}
+              onToggleSecure={() => setShowNewPassword((value) => !value)}
+              p={p}
+            />
+            <Field
+              label={'CONFIRM NEW PASSWORD'}
+              icon={'lock-open-outline'}
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              placeholder={'Repeat the new password'}
+              secure
+              secureVisible={showConfirmPassword}
+              onToggleSecure={() => setShowConfirmPassword((value) => !value)}
+              p={p}
+            />
+
+            <View
+              style={[
+                styles.hintBox,
+                { backgroundColor: p.surfaceElevated, borderColor: p.border },
+              ]}
+            >
+              <View style={styles.hintRow}>
+                <Ionicons
+                  name={hasMinLength ? 'checkmark-circle' : 'ellipse-outline'}
+                  size={14}
+                  color={hasMinLength ? p.emerald : p.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.hintRowText,
+                    { color: hasMinLength ? p.emerald : p.textMuted },
+                  ]}
+                >
+                  {'At least 8 characters'}
+                </Text>
+              </View>
+              <View style={styles.hintRow}>
+                <Ionicons
+                  name={passwordsMatch ? 'checkmark-circle' : 'ellipse-outline'}
+                  size={14}
+                  color={passwordsMatch ? p.emerald : p.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.hintRowText,
+                    { color: passwordsMatch ? p.emerald : p.textMuted },
+                  ]}
+                >
+                  {'Both new passwords match'}
+                </Text>
+              </View>
+            </View>
+
+            <LedgerButton
+              label={'Update password'}
+              icon={'key-outline'}
+              loading={savingPassword}
+              disabled={!canChangePassword}
+              onPress={() => void handleChangePassword()}
+              p={p}
+            />
+          </View>
+
+          {/* Two-factor ------------------------------------------------------ */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: p.surface, borderColor: p.border },
+              cardShadow(1, isDark),
+            ]}
+          >
+            <View style={styles.stateRow}>
+              <View style={[styles.cardHeader, styles.flex]}>
+                <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
+                  <Ionicons name={'shield-checkmark-outline'} size={18} color={p.signal} />
+                </View>
+                <View style={styles.cardHeaderText}>
+                  <Text style={[styles.cardTitle, { color: p.textMain }]}>Two-factor authentication</Text>
+                  <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
+                    Authenticator app code at sign-in
+                  </Text>
+                </View>
+              </View>
+              <View
+                style={[
+                  styles.stateBadge,
+                  {
+                    backgroundColor: twoFactorEnabled ? p.emeraldTint : p.surfaceElevated,
+                    borderColor: twoFactorEnabled ? p.emerald : p.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.stateBadgeText,
+                    { color: twoFactorEnabled ? p.emerald : p.textMuted },
+                  ]}
+                >
+                  {twoFactorEnabled ? 'ENABLED' : 'OFF'}
+                </Text>
+              </View>
+            </View>
+
+            {!twoFactorEnabled ? (
+              <>{!twoFactorSetup ? (
+                <>
+                  <Text style={[styles.bodyText, { color: p.textSecondary }]}>
+                    Add a second step with Google Authenticator, Authy or 1Password.
+                  </Text>
+                  <LedgerButton
+                    label={'Generate QR code'}
+                    icon={'qr-code-outline'}
+                    loading={twoFactorLoading}
+                    disabled={twoFactorLoading}
+                    onPress={() => void loadTwoFactorSetup()}
+                    p={p}
+                  />
+                </>
+              ) : (
+                <>
+                  <View style={styles.stepHeader}>
+                    <View style={[styles.stepBadge, { backgroundColor: p.signalTint }]}>
+                      <Text style={[styles.stepBadgeText, { color: p.signal }]}>STEP 1</Text>
+                    </View>
+                    <Text style={[styles.stepTitle, { color: p.textMain }]}>Scan the QR code</Text>
+                  </View>
+                  <Text style={[styles.bodyText, { color: p.textSecondary }]}>
+                    Open your authenticator app and scan the code below.
+                  </Text>
+                  <View
+                    style={[styles.qrBox, { backgroundColor: '#FFFFFF', borderColor: p.border }]}
+                  >
+                    {qrSvg.startsWith('<') ? (
+                      <SvgXml xml={qrSvg} width={166} height={166} />
+                    ) : (
+                      <QRCode
+                        value={otpauthUri}
+                        size={166}
+                        backgroundColor={'#FFFFFF'}
+                        color={'#0F172A'}
+                      />
+                    )}
+                  </View>
+                  <TouchableOpacity
+                    style={styles.inlineLink}
+                    onPress={() => void loadTwoFactorSetup()}
+                    disabled={twoFactorLoading}
+                    activeOpacity={0.7}
+                    accessibilityRole={'button'}
+                    accessibilityLabel={'Refresh the QR code'}
+                  >
+                    <Ionicons name={'refresh-outline'} size={14} color={p.signal} />
+                    <Text style={[styles.inlineLinkText, { color: p.signal }]}>
+                      {twoFactorLoading ? 'Refreshing...' : 'Refresh code'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <View
+                    style={[
+                      styles.secretBox,
+                      { backgroundColor: p.surfaceElevated, borderColor: p.border },
+                    ]}
+                  >
+                    <View style={styles.secretTextGroup}>
+                      <Text style={[styles.secretLabel, { color: p.textMuted }]}>
+                        MANUAL SETUP KEY
+                      </Text>
+                      <Text
+                        style={[
+                          styles.secretValue,
+                          { color: p.textMain, fontFamily: MONO },
+                        ]}
+                        numberOfLines={1}
+                        selectable
+                      >
+                        {twoFactorSetup.secret}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[
+                        styles.copyBtn,
+                        { borderColor: p.border, backgroundColor: p.surface },
+                      ]}
+                      onPress={() => void handleCopySecret()}
+                      activeOpacity={0.8}
+                      accessibilityRole={'button'}
+                      accessibilityLabel={'Copy the setup key'}
+                    >
+                      <Ionicons
+                        name={copiedSecret ? 'checkmark' : 'copy-outline'}
+                        size={13}
+                        color={copiedSecret ? p.emerald : p.textSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.copyBtnText,
+                          { color: copiedSecret ? p.emerald : p.textSecondary },
+                        ]}
+                      >
+                        {copiedSecret ? 'Copied' : 'Copy'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={[styles.divider, { backgroundColor: p.borderSoft }]} />
+
+                  <View style={styles.stepHeader}>
+                    <View style={[styles.stepBadge, { backgroundColor: p.signalTint }]}>
+                      <Text style={[styles.stepBadgeText, { color: p.signal }]}>STEP 2</Text>
+                    </View>
+                    <Text style={[styles.stepTitle, { color: p.textMain }]}>
+                      Enter the 6-digit code
+                    </Text>
+                  </View>
+                  <Text style={[styles.totpLabel, { color: p.textSecondary }]}>
+                    VERIFICATION CODE
+                  </Text>
+                  <TextInput
+                    value={twoFactorCode}
+                    onChangeText={(value) =>
+                      setTwoFactorCode(value.replace(/[^0-9]/g, '').slice(0, 6))
+                    }
+                    placeholder={'000000'}
+                    placeholderTextColor={p.textMuted}
+                    keyboardType={'number-pad'}
+                    maxLength={6}
+                    selectionColor={p.signal}
+                    style={[
+                      styles.totpInput,
+                      {
+                        backgroundColor: p.surface,
+                        borderColor: p.border,
+                        color: p.textMain,
+                        fontFamily: MONO,
+                      },
+                    ]}
+                  />
+                  <LedgerButton
+                    label={'Enable 2FA'}
+                    icon={'shield-checkmark-outline'}
+                    loading={twoFactorBusy}
+                    disabled={twoFactorBusy}
+                    onPress={() => void handleConfirmTwoFactor()}
+                    p={p}
+                  />
+                </>
+              )}</>
+            ) : (
+              <>
+                <View
+                  style={[
+                    styles.activeBox,
+                    { backgroundColor: p.emeraldTint, borderColor: p.emerald },
+                  ]}
+                >
+                  <Ionicons name={'shield-checkmark'} size={20} color={p.emerald} />
+                  <View style={styles.activeBoxText}>
+                    <Text style={[styles.activeTitle, { color: p.emerald }]}>
+                      Two-factor authentication is on
+                    </Text>
+                    <Text style={[styles.activeBody, { color: p.emerald }]}>
+                      Backup codes are required if you lose your device.
+                    </Text>
+                  </View>
+                </View>
+
+                {recoveryCodes.length ? (
+                  <View style={styles.recoveryBlock}>
+                    <View style={styles.recoveryHeader}>
+                      <Text style={[styles.inputLabel, { color: p.textSecondary }]}>
+                        BACKUP CODES
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => void handleCopyCodes()}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        accessibilityRole={'button'}
+                        accessibilityLabel={'Copy backup codes'}
+                      >
+                        <View style={styles.copyInline}>
+                          <Ionicons
+                            name={codesCopied ? 'checkmark' : 'copy-outline'}
+                            size={13}
+                            color={codesCopied ? p.emerald : p.signal}
+                          />
+                          <Text
+                            style={[
+                              styles.copyInlineText,
+                              { color: codesCopied ? p.emerald : p.signal },
+                            ]}
+                          >
+                            {codesCopied ? 'Copied' : 'Copy all'}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={styles.recoveryGrid}>
+                      {recoveryCodes.map((code, index) => (
+                        <View
+                          key={code + '-' + index}
+                          style={[
+                            styles.recoveryItem,
+                            { backgroundColor: p.surfaceElevated, borderColor: p.border },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.recoveryCode,
+                              { color: p.textMain, fontFamily: MONO },
+                            ]}
+                          >
+                            {code}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                    <Text style={[styles.hintText, { color: p.textMuted }]}>
+                      Each code works once. Store them away from this device.
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View style={[styles.divider, { backgroundColor: p.borderSoft }]} />
+
+                {!regenerateOpen ? (
+                  <TouchableOpacity
+                    style={[styles.secondaryAction, { borderColor: p.border }]}
+                    onPress={() => setRegenerateOpen(true)}
+                    activeOpacity={0.8}
+                    accessibilityRole={'button'}
+                    accessibilityLabel={'Generate new backup codes'}
+                  >
+                    <Ionicons name={'refresh-outline'} size={16} color={p.textSecondary} />
+                    <Text style={[styles.secondaryActionText, { color: p.textSecondary }]}>
+                      Generate new backup codes
+                    </Text>
+                  </TouchableOpacity>
+                ) : (
+                  <View style={styles.inlineForm}>
+                    <Field
+                      label={'ACCOUNT PASSWORD'}
+                      icon={'lock-closed-outline'}
+                      value={regeneratePassword}
+                      onChangeText={setRegeneratePassword}
+                      placeholder={'Your current password'}
+                      secure
+                      secureVisible={showRegeneratePassword}
+                      onToggleSecure={() => setShowRegeneratePassword((value) => !value)}
+                      p={p}
+                    />
+                    <View style={styles.inlineActions}>
+                      <TouchableOpacity
+                        style={styles.inlineCancel}
+                        onPress={() => {
+                          setRegenerateOpen(false);
+                          setRegeneratePassword('');
+                        }}
+                        accessibilityRole={'button'}
+                        accessibilityLabel={'Cancel generating backup codes'}
+                      >
+                        <Text style={[styles.inlineCancelText, { color: p.textMuted }]}>
+                          Cancel
+                        </Text>
+                      </TouchableOpacity>
+                      <View style={styles.inlinePrimary}>
+                        <LedgerButton
+                          label={'Generate'}
+                          loading={twoFactorBusy}
+                          disabled={twoFactorBusy}
+                          onPress={() => void handleRegenerateCodes()}
+                          p={p}
+                        />
+                      </View>
+                    </View>
+                  </View>
+                )}
+
+                {!disableOpen ? (
+                  <TouchableOpacity
+                    style={styles.dangerLink}
+                    onPress={() => setDisableOpen(true)}
+                    activeOpacity={0.8}
+                    accessibilityRole={'button'}
+                    accessibilityLabel={'Turn off two-factor authentication'}
+                  >
+                    <Ionicons name={'shield-outline'} size={15} color={p.rose} />
+                    <Text style={[styles.dangerLinkText, { color: p.rose }]}>
+                      Turn off two-factor
+                    </Text>
+                  </TouchableOpacity>
+                ) : (
+                  <View style={styles.inlineForm}>
+                    <View style={styles.warningTextRow}>
+                      <Ionicons name={'alert-circle-outline'} size={14} color={p.rose} />
+                      <Text style={[styles.warningText, { color: p.rose }]}>
+                        Your account will be protected by the password only.
+                      </Text>
+                    </View>
+                    <Field
+                      label={'ACCOUNT PASSWORD'}
+                      icon={'lock-closed-outline'}
+                      value={disablePassword}
+                      onChangeText={setDisablePassword}
+                      placeholder={'Your current password'}
+                      secure
+                      secureVisible={showDisablePassword}
+                      onToggleSecure={() => setShowDisablePassword((value) => !value)}
+                      p={p}
+                    />
+                    <View style={styles.inlineActions}>
+                      <TouchableOpacity
+                        style={styles.inlineCancel}
+                        onPress={() => {
+                          setDisableOpen(false);
+                          setDisablePassword('');
+                        }}
+                        accessibilityRole={'button'}
+                        accessibilityLabel={'Cancel disabling two-factor'}
+                      >
+                        <Text style={[styles.inlineCancelText, { color: p.textMuted }]}>
+                          Cancel
+                        </Text>
+                      </TouchableOpacity>
+                      <View style={styles.inlinePrimary}>
+                        <LedgerButton
+                          label={'Disable'}
+                          tone={'danger'}
+                          loading={twoFactorBusy}
+                          disabled={twoFactorBusy}
+                          onPress={() => void handleDisableTwoFactor()}
+                          p={p}
+                        />
+                      </View>
+                    </View>
+                  </View>
+                )}
+              </>
+            )}
+          </View>
+
+          {/* Privacy & data -------------------------------------------------- */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: p.surface, borderColor: p.border },
+              cardShadow(1, isDark),
+            ]}
+          >
+            <View style={styles.cardHeader}>
+              <View style={[styles.iconCircle, { backgroundColor: p.signalTint }]}>
+                <Ionicons name={'shield-half-outline'} size={18} color={p.signal} />
+              </View>
+              <View style={styles.cardHeaderText}>
+                <Text style={[styles.cardTitle, { color: p.textMain }]}>Privacy & data</Text>
+                <Text style={[styles.cardSubtitle, { color: p.textSecondary }]}>
+                  Export or erase your account
+                </Text>
+              </View>
+            </View>
+
             <TouchableOpacity
-              style={styles.linkRow}
+              style={[styles.actionRow, { borderColor: p.border }]}
               onPress={() => void handleExport()}
               disabled={exporting}
-              accessibilityRole="button"
-              accessibilityLabel="Export my data"
+              activeOpacity={0.8}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Export account data'}
             >
-              <View style={[styles.linkIcon, { backgroundColor: colors.primaryLight }]}>
-                <Ionicons name="download-outline" size={18} color={colors.primary} />
+              <View style={[styles.actionIcon, { backgroundColor: p.signalTint }]}>
+                {exporting ? (
+                  <ActivityIndicator size={'small'} color={p.signal} />
+                ) : (
+                  <Ionicons name={'download-outline'} size={18} color={p.signal} />
+                )}
               </View>
-              <View style={styles.linkTextWrap}>
-                <Text style={[styles.linkTitle, { color: colors.textPrimary }]}>Export my data</Text>
-                <Text style={[styles.linkSub, { color: colors.textMuted }]}>
-                  A copy of your profile, progress and settings.
+              <View style={styles.actionTextGroup}>
+                <Text style={[styles.actionTitle, { color: p.textMain }]}>Export account data</Text>
+                <Text style={[styles.actionSubtitle, { color: p.textSecondary }]}>
+                  GDPR archive of your profile and progress
                 </Text>
               </View>
-              {exporting ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : (
-                <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-              )}
+              <Ionicons name={'chevron-forward'} size={16} color={p.textMuted} />
             </TouchableOpacity>
 
-            <View style={[styles.divider, { backgroundColor: colors.borderLight }]} />
+            <View style={[styles.divider, { backgroundColor: p.borderSoft }]} />
 
-            <TouchableOpacity
-              style={styles.linkRow}
-              onPress={openDelete}
-              accessibilityRole="button"
-              accessibilityLabel="Delete my account"
+            <View
+              style={[styles.warningBox, { backgroundColor: p.dangerSurface, borderColor: p.dangerBorder }]}
             >
-              <View style={[styles.linkIcon, { backgroundColor: colors.errorLight }]}>
-                <Ionicons name="trash-outline" size={18} color={colors.error} />
-              </View>
-              <View style={styles.linkTextWrap}>
-                <Text style={[styles.linkTitle, { color: colors.error }]}>Delete my account</Text>
-                <Text style={[styles.linkSub, { color: colors.textMuted }]}>
-                  Permanently anonymises your account and progress.
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </TouchableOpacity>
-          </Section>
+              <Ionicons name={'warning-outline'} size={16} color={p.dangerText} />
+              <Text style={[styles.warningBoxText, { color: p.dangerText }]}>
+                Deleting anonymises your profile and unlinks every certificate. It cannot be undone.
+              </Text>
+            </View>
 
-          <Text style={[styles.footerNote, { color: colors.textMuted }]}>
-            Signed in as {profile?.email || user?.email || 'your account'}. Password changes sign out other sessions on the web.
+            <Field
+              label={'CONFIRM WITH YOUR PASSWORD'}
+              icon={'lock-closed-outline'}
+              value={deletePassword}
+              onChangeText={setDeletePassword}
+              placeholder={'Your current password'}
+              secure
+              secureVisible={showDeletePassword}
+              onToggleSecure={() => setShowDeletePassword((value) => !value)}
+              p={p}
+            />
+            <LedgerButton
+              label={'Permanently delete my account'}
+              tone={'danger'}
+              loading={deleting}
+              disabled={deleting}
+              onPress={handleDeleteAccount}
+              p={p}
+            />
+          </View>
+
+          <Text style={[styles.footer, { color: p.textMuted }]}>
+            {'TMM Bangla Patente · Version 1.0.0'}
           </Text>
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Two-factor modal */}
-      <Modal visible={twoFactorOpen} transparent animationType="slide" onRequestClose={closeTwoFactor}>
-        <View style={styles.backdrop}>
-          <View style={[styles.sheet, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.sheetHeader}>
-              <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>Two-factor authentication</Text>
-              <TouchableOpacity onPress={closeTwoFactor} style={styles.sheetClose} accessibilityRole="button" accessibilityLabel="Close">
-                <Ionicons name="close" size={20} color={colors.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView contentContainerStyle={styles.sheetBody} keyboardShouldPersistTaps="handled">
-              {twoFactorStep === 'idle' ? (
-                <>
-                  <Text style={[styles.sheetText, { color: colors.textMuted }]}>
-                    {twoFactorEnabled
-                      ? 'Two-factor authentication is enabled on this account.'
-                      : 'Protect your account with a code from Google Authenticator, Authy or any TOTP app.'}
-                  </Text>
-                  {twoFactorEnabled ? (
-                    <>
-                      <ActionButton
-                        label="Generate new recovery codes"
-                        onPress={() => setTwoFactorStep('regenerate')}
-                        colors={colors}
-                      />
-                      <ActionButton
-                        label="Disable two-factor"
-                        onPress={() => setTwoFactorStep('disable')}
-                        colors={colors}
-                        tone="danger"
-                      />
-                    </>
-                  ) : (
-                    <ActionButton
-                      label="Start setup"
-                      onPress={() => void handleStartTwoFactor()}
-                      loading={twoFactorBusy}
-                      colors={colors}
-                    />
-                  )}
-                </>
-              ) : null}
-
-              {twoFactorStep === 'setup' && twoFactorSetup ? (
-                <>
-                  <Text style={[styles.sheetText, { color: colors.textMuted }]}>
-                    Scan this code with your authenticator app, then enter the 6-digit code it shows.
-                  </Text>
-                  <View style={styles.qrBox}>
-                    {twoFactorSetup.qrCodeSvg && twoFactorSetup.qrCodeSvg.trimStart().startsWith('<') ? (
-                      <SvgXml xml={twoFactorSetup.qrCodeSvg} width={180} height={180} />
-                    ) : (
-                      <QRCode value={otpauthUri} size={180} color="#0F172A" backgroundColor="#FFFFFF" />
-                    )}
-                  </View>
-                  <Text style={[styles.secretLabel, { color: colors.textMuted }]}>Or enter this key manually</Text>
-                  <View style={[styles.secretBox, { backgroundColor: colors.cardHighlight, borderColor: colors.border }]}>
-                    <Text selectable style={[styles.secretText, { color: colors.textPrimary }]}>
-                      {twoFactorSetup.secret}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => void copyToClipboard(twoFactorSetup.secret, 'Setup key')}
-                      accessibilityRole="button"
-                      accessibilityLabel="Copy setup key"
-                    >
-                      <Ionicons name="copy-outline" size={18} color={colors.primary} />
-                    </TouchableOpacity>
-                  </View>
-                  <FormField
-                    label="6-digit code"
-                    value={twoFactorCode}
-                    onChangeText={setTwoFactorCode}
-                    colors={colors}
-                    keyboardType="number-pad"
-                    maxLength={6}
-                    placeholder="123456"
-                  />
-                  <ActionButton
-                    label="Verify & enable"
-                    onPress={() => void handleConfirmTwoFactor()}
-                    loading={twoFactorBusy}
-                    disabled={twoFactorBusy}
-                    colors={colors}
-                  />
-                  <ActionButton label="Cancel" onPress={resetTwoFactor} colors={colors} tone="ghost" />
-                </>
-              ) : null}
-
-              {twoFactorStep === 'codes' ? (
-                <>
-                  <Text style={[styles.sheetText, { color: colors.textMuted }]}>
-                    {twoFactorMessage || 'Keep these codes somewhere safe. Each one works once if you lose your phone.'}
-                  </Text>
-                  <View style={[styles.codesBox, { backgroundColor: colors.cardHighlight, borderColor: colors.border }]}>
-                    {twoFactorCodes.length > 0 ? (
-                      twoFactorCodes.map((code, index) => (
-                        <Text key={index} selectable style={[styles.codeText, { color: colors.textPrimary }]}>
-                          {code}
-                        </Text>
-                      ))
-                    ) : (
-                      <Text style={[styles.codeText, { color: colors.textMuted }]}>
-                        No recovery codes were returned. Generate them again below.
-                      </Text>
-                    )}
-                  </View>
-                  {twoFactorCodes.length > 0 ? (
-                    <ActionButton
-                      label="Copy all codes"
-                      onPress={() => void copyToClipboard(recoveryCodesText, 'Recovery codes')}
-                      colors={colors}
-                      tone="ghost"
-                    />
-                  ) : null}
-                  <ActionButton label="Done" onPress={closeTwoFactor} colors={colors} />
-                </>
-              ) : null}
-
-              {twoFactorStep === 'regenerate' ? (
-                <>
-                  <Text style={[styles.sheetText, { color: colors.textMuted }]}>
-                    Confirm your password to replace the current recovery codes. Old codes stop working.
-                  </Text>
-                  <FormField
-                    label="Account password"
-                    value={twoFactorPassword}
-                    onChangeText={setTwoFactorPassword}
-                    colors={colors}
-                    secureTextEntry
-                    placeholder="Your password"
-                  />
-                  <ActionButton
-                    label="Generate codes"
-                    onPress={() => void handleRegenerateCodes()}
-                    loading={twoFactorBusy}
-                    disabled={twoFactorBusy}
-                    colors={colors}
-                  />
-                  <ActionButton label="Back" onPress={resetTwoFactor} colors={colors} tone="ghost" />
-                </>
-              ) : null}
-
-              {twoFactorStep === 'disable' ? (
-                <>
-                  <Text style={[styles.sheetText, { color: colors.textMuted }]}>
-                    Disabling two-factor makes sign-in less secure. Confirm with your password to continue.
-                  </Text>
-                  <FormField
-                    label="Account password"
-                    value={twoFactorPassword}
-                    onChangeText={setTwoFactorPassword}
-                    colors={colors}
-                    secureTextEntry
-                    placeholder="Your password"
-                  />
-                  <ActionButton
-                    label="Disable two-factor"
-                    onPress={() => void handleDisableTwoFactor()}
-                    loading={twoFactorBusy}
-                    disabled={twoFactorBusy}
-                    colors={colors}
-                    tone="danger"
-                  />
-                  <ActionButton label="Back" onPress={resetTwoFactor} colors={colors} tone="ghost" />
-                </>
-              ) : null}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Delete account modal */}
-      <Modal visible={deleteOpen} transparent animationType="fade" onRequestClose={() => setDeleteOpen(false)}>
-        <View style={styles.backdropCentered}>
-          <View style={[styles.dialog, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={[styles.dialogIcon, { backgroundColor: colors.errorLight }]}>
-              <Ionicons name="warning-outline" size={22} color={colors.error} />
-            </View>
-            <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>Delete your account?</Text>
-            <Text style={[styles.dialogText, { color: colors.textMuted }]}>
-              This anonymises your profile, progress and settings. This action cannot be undone.
+      {/* Avatar sheet ------------------------------------------------------ */}
+      <Modal
+        visible={avatarSheetVisible}
+        transparent
+        animationType={'slide'}
+        onRequestClose={() => setAvatarSheetVisible(false)}
+      >
+        <View style={styles.modalRoot}>
+          <TouchableOpacity
+            style={styles.modalBackdrop}
+            activeOpacity={1}
+            onPress={() => setAvatarSheetVisible(false)}
+            accessibilityRole={'button'}
+            accessibilityLabel={'Close the photo menu'}
+          />
+          <View style={[styles.avatarSheet, { backgroundColor: p.surface }]}>
+            <View style={[styles.sheetHandle, { backgroundColor: p.border }]} />
+            <Text style={[styles.sheetTitle, { color: p.textMain }]}>Profile photo</Text>
+            <Text style={[styles.sheetSubtitle, { color: p.textSecondary }]}>
+              Square images look best. Maximum 5 MB.
             </Text>
-            <FormField
-              label="Password"
-              value={deletePassword}
-              onChangeText={setDeletePassword}
-              colors={colors}
-              secureTextEntry
-              placeholder="Confirm with your password"
-            />
-            <ActionButton
-              label="Delete account"
-              onPress={() => void handleDeleteAccount()}
-              loading={deleting}
-              disabled={deleting}
-              colors={colors}
-              tone="danger"
-            />
-            <ActionButton label="Keep my account" onPress={() => setDeleteOpen(false)} colors={colors} tone="ghost" />
+
+            <TouchableOpacity
+              style={[styles.sheetOption, { borderColor: p.border }]}
+              onPress={() => void handlePickAvatar()}
+              activeOpacity={0.8}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Choose a photo from the gallery'}
+            >
+              <Ionicons name={'images-outline'} size={19} color={p.textMain} />
+              <Text style={[styles.sheetOptionText, { color: p.textMain }]}>Choose from gallery</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.sheetOption, { borderColor: p.border }]}
+              onPress={() => void handleTakeAvatar()}
+              activeOpacity={0.8}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Take a photo with the camera'}
+            >
+              <Ionicons name={'camera-outline'} size={19} color={p.textMain} />
+              <Text style={[styles.sheetOptionText, { color: p.textMain }]}>Take a photo</Text>
+            </TouchableOpacity>
+
+            {avatarUri ? (
+              <TouchableOpacity
+                style={[styles.sheetOption, { borderColor: p.dangerBorder }]}
+                onPress={() => void handleRemoveAvatar()}
+                activeOpacity={0.8}
+                accessibilityRole={'button'}
+                accessibilityLabel={'Remove the profile photo'}
+              >
+                <Ionicons name={'trash-outline'} size={19} color={p.rose} />
+                <Text style={[styles.sheetOptionText, { color: p.rose }]}>Remove photo</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <TouchableOpacity
+              style={[styles.sheetOption, styles.sheetOptionLast, { borderColor: p.border }]}
+              onPress={() => setAvatarSheetVisible(false)}
+              activeOpacity={0.8}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Cancel the photo menu'}
+            >
+              <Text style={[styles.sheetOptionText, { color: p.textMuted }]}>Cancel</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
     </SafeAreaView>
   );
 };
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  flex: {
-    flex: 1,
-  },
-  header: {
+  safeArea: { flex: 1 },
+  flex: { flex: 1 },
+  headerBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     borderBottomWidth: 1,
   },
-  headerButton: {
-    width: 40,
-    height: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-  },
-  content: {
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 40,
-  },
-  loadingBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-  },
-  loadingText: {
-    fontSize: 13,
-  },
-  errorBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 14,
-  },
-  errorText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  errorRetry: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  section: {
-    marginBottom: 20,
-  },
-  sectionTitle: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-    marginBottom: 8,
-    marginLeft: 4,
-  },
-  card: {
+  backButton: {
+    width: 36,
+    height: 36,
     borderRadius: 18,
-    borderWidth: 1,
-    padding: 16,
-    gap: 12,
-  },
-  field: {
-    gap: 6,
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginLeft: 2,
-  },
-  input: {
-    height: 48,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    fontSize: 15,
-  },
-  actionButton: {
-    height: 48,
-    borderRadius: 12,
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  actionButtonText: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  avatarRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  avatarWrap: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  avatarImage: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-  },
-  avatarInitials: {
-    fontSize: 24,
-    fontWeight: '800',
-  },
-  avatarOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-  },
-  avatarInfo: {
-    flex: 1,
-    gap: 3,
-  },
-  avatarName: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  avatarSub: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  avatarActions: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  twoColumns: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  column: {
-    flex: 1,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingTop: 12,
-    borderTopWidth: 1,
-  },
-  switchTextWrap: {
-    flex: 1,
-    gap: 2,
-  },
-  switchTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  switchSub: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  helperText: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  statusRow: {
-    flexDirection: 'row',
-  },
+  headerTitleGroup: { flex: 1 },
+  headerTitle: { fontSize: 16, fontWeight: '800', letterSpacing: -0.2 },
+  headerSubtitle: { fontSize: 11, fontWeight: '500', marginTop: 1 },
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    borderWidth: 1,
-    borderRadius: 999,
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 6,
+    borderRadius: 20,
   },
-  statusPillText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  linkRow: {
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusPillText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.7 },
+  scrollContent: { padding: 16, gap: 14, paddingBottom: 40 },
+  errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingVertical: 4,
+    gap: 8,
+    padding: 12,
+    borderWidth: 1,
+    borderRadius: 12,
   },
-  linkIcon: {
+  errorBannerText: { flex: 1, fontSize: 12, fontWeight: '500', lineHeight: 17 },
+  errorRetry: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 6,
+  },
+  loadingText: { fontSize: 12, fontWeight: '500' },
+  card: { borderWidth: 1, borderRadius: 16, padding: 16, gap: 14 },
+  identityRow: { flexDirection: 'row', gap: 14, alignItems: 'center' },
+  avatarWrap: { width: 54, height: 54 },
+  avatarImage: { width: 54, height: 54, borderRadius: 27 },
+  avatarFallback: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitials: { fontSize: 18, fontWeight: '800', letterSpacing: 0.5 },
+  avatarBusyOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: 27,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cameraBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  identityInfo: { flex: 1, gap: 4 },
+  identityName: { fontSize: 15, fontWeight: '800' },
+  identityMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  tierPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  tierPillText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.7 },
+  identityId: { fontSize: 10, fontWeight: '600' },
+  identityEmail: { fontSize: 12, fontWeight: '500' },
+  changePhotoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingTop: 12,
+    borderTopWidth: 1,
+  },
+  changePhotoText: { fontSize: 12, fontWeight: '700' },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  cardHeaderText: { flex: 1 },
+  cardTitle: { fontSize: 15, fontWeight: '800' },
+  cardSubtitle: { fontSize: 11, fontWeight: '500', marginTop: 2, lineHeight: 15 },
+  iconCircle: {
     width: 36,
     height: 36,
-    borderRadius: 10,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  linkTextWrap: {
-    flex: 1,
-    gap: 2,
-  },
-  linkTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  linkSub: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  divider: {
-    height: 1,
-  },
-  footerNote: {
-    fontSize: 12,
-    lineHeight: 17,
-    textAlign: 'center',
-    marginTop: 4,
-    paddingHorizontal: 12,
-  },
-  backdrop: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-  },
-  sheet: {
-    maxHeight: '88%',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    borderWidth: 1,
-  },
-  sheetHeader: {
+  nameRow: { flexDirection: 'row', gap: 10 },
+  nameField: { flex: 1 },
+  fieldGroup: { gap: 6 },
+  inputLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 8,
+    height: 46,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    gap: 8,
   },
-  sheetTitle: {
-    fontSize: 17,
-    fontWeight: '700',
+  fieldIcon: { marginTop: 1 },
+  input: { flex: 1, height: '100%', fontSize: 14, fontWeight: '500', padding: 0 },
+  eyeBtn: { padding: 4 },
+  hintText: { fontSize: 11, fontWeight: '500', lineHeight: 16 },
+  verifiedTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
   },
-  sheetClose: {
-    width: 32,
-    height: 32,
+  verifiedTagText: { fontSize: 8.5, fontWeight: '800', letterSpacing: 0.6 },
+  resendLink: { fontSize: 9.5, fontWeight: '800', letterSpacing: 0.6 },
+  localeRow: { flexDirection: 'row', gap: 8 },
+  localePill: {
+    flex: 1,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  localePillText: { fontSize: 13, fontWeight: '700' },
+  ledgerButton: {
+    flexDirection: 'row',
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+  },
+  ledgerButtonText: { fontSize: 14, fontWeight: '800', letterSpacing: 0.1 },
+  buttonIcon: {},
+  bodyText: { fontSize: 12, fontWeight: '500', lineHeight: 18 },
+  hintBox: { borderWidth: 1, borderRadius: 10, padding: 10, gap: 6 },
+  hintRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  hintRowText: { fontSize: 11, fontWeight: '600' },
+  stepHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  stepBadge: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 5 },
+  stepBadgeText: { fontSize: 8.5, fontWeight: '800', letterSpacing: 0.8 },
+  stepTitle: { fontSize: 13, fontWeight: '800' },
+  qrBox: {
+    alignSelf: 'center',
+    width: 190,
+    height: 190,
+    borderRadius: 16,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sheetBody: {
-    paddingHorizontal: 20,
-    paddingBottom: 32,
-    gap: 12,
+  inlineLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 2,
   },
-  sheetText: {
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  qrBox: {
-    alignSelf: 'center',
-    padding: 12,
-    borderRadius: 16,
-    backgroundColor: '#FFFFFF',
-  },
-  secretLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
+  inlineLinkText: { fontSize: 12, fontWeight: '700' },
   secretBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 10,
+  },
+  secretTextGroup: { flex: 1, gap: 2 },
+  secretLabel: { fontSize: 8.5, fontWeight: '800', letterSpacing: 0.7 },
+  secretValue: { fontSize: 13, fontWeight: '600', letterSpacing: 1 },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  copyBtnText: { fontSize: 10, fontWeight: '700' },
+  divider: { height: 1, width: '100%' },
+  totpLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6, marginBottom: -6 },
+  totpInput: {
+    height: 52,
+    borderWidth: 1,
+    borderRadius: 10,
+    textAlign: 'center',
+    fontSize: 24,
+    fontWeight: '700',
+    letterSpacing: 6,
+    paddingHorizontal: 12,
+  },
+  stateRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stateBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1 },
+  stateBadgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.7 },
+  activeBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
     borderWidth: 1,
     borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    padding: 12,
   },
-  secretText: {
-    flex: 1,
-    fontSize: 14,
-    letterSpacing: 1.2,
-    fontFamily: MONO,
-  },
-  codesBox: {
+  activeBoxText: { flex: 1, gap: 2 },
+  activeTitle: { fontSize: 12.5, fontWeight: '800' },
+  activeBody: { fontSize: 11, fontWeight: '500', lineHeight: 15 },
+  recoveryBlock: { gap: 8 },
+  recoveryHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  copyInline: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  copyInlineText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
+  recoveryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  recoveryItem: {
+    width: '48%',
+    paddingVertical: 9,
+    alignItems: 'center',
     borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 6,
+    borderRadius: 8,
   },
-  codeText: {
-    fontSize: 14,
-    letterSpacing: 1.5,
-    fontFamily: MONO,
-  },
-  backdropCentered: {
-    flex: 1,
+  recoveryCode: { fontSize: 12, fontWeight: '600', letterSpacing: 1 },
+  secondaryAction: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 24,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-  },
-  dialog: {
-    width: '100%',
-    borderRadius: 20,
+    gap: 7,
+    height: 44,
     borderWidth: 1,
+    borderRadius: 10,
+  },
+  secondaryActionText: { fontSize: 12.5, fontWeight: '700' },
+  inlineForm: { gap: 12 },
+  inlineActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  inlinePrimary: { flex: 1 },
+  inlineCancel: { height: 48, justifyContent: 'center', paddingHorizontal: 8 },
+  inlineCancelText: { fontSize: 12, fontWeight: '700' },
+  dangerLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 2,
+  },
+  dangerLinkText: { fontSize: 12, fontWeight: '700' },
+  warningTextRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+  warningText: { flex: 1, fontSize: 11, fontWeight: '600', lineHeight: 16 },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 2,
+    borderTopWidth: 1,
+  },
+  actionIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionTextGroup: { flex: 1, gap: 2 },
+  actionTitle: { fontSize: 13, fontWeight: '700' },
+  actionSubtitle: { fontSize: 11, fontWeight: '500' },
+  warningBox: { flexDirection: 'row', gap: 8, borderWidth: 1, borderRadius: 10, padding: 11 },
+  warningBoxText: { flex: 1, fontSize: 11, fontWeight: '600', lineHeight: 16 },
+  footer: { textAlign: 'center', fontSize: 10.5, fontWeight: '500', marginTop: 4 },
+  stateWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  stateCard: {
+    width: '100%',
+    borderWidth: 1,
+    borderRadius: 16,
     padding: 20,
     gap: 12,
+    alignItems: 'center',
   },
-  dialogIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+  stateIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dialogTitle: {
-    fontSize: 18,
-    fontWeight: '800',
+  stateTitle: { fontSize: 16, fontWeight: '800', textAlign: 'center' },
+  stateBody: { fontSize: 12, fontWeight: '500', lineHeight: 18, textAlign: 'center' },
+  modalRoot: { flex: 1, justifyContent: 'flex-end' },
+  modalBackdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
   },
-  dialogText: {
-    fontSize: 13,
-    lineHeight: 19,
+  avatarSheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 24,
+    gap: 8,
   },
+  sheetHandle: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, marginBottom: 10 },
+  sheetTitle: { fontSize: 15, fontWeight: '800' },
+  sheetSubtitle: { fontSize: 11.5, fontWeight: '500', marginBottom: 6 },
+  sheetOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    height: 48,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+  },
+  sheetOptionText: { fontSize: 13.5, fontWeight: '600' },
+  sheetOptionLast: { justifyContent: 'center' },
 });

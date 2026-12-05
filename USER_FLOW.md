@@ -82,12 +82,12 @@ Legend used below:
 
 ### Step 11 — Account & security
 
-1. Me -> **Edit profile & security** opens **AccountSettings**: `GET /api/v1/account` fills the photo, names, email, phone and marketing switch.
+1. Me -> **Edit profile & security** opens **AccountSettings**: `GET /api/v1/account` fills the photo, names, email, phone and preferred locale (`en` / `bn` / `it`).
 2. Profile photo: the camera badge on the Me avatar or "Change photo" posts multipart `avatar` (JPG/PNG/WEBP, max 5 MB) to `POST /api/v1/account/avatar`; **Remove** calls `DELETE /api/v1/account/avatar`. The returned URL is merged into `AuthContext`, so Home and Me repaint without a reload.
-3. **Save profile** -> `PUT /api/v1/account` (`first_name`, `last_name`, `email`, `phone`, `marketing_opt_in`); 422 validation messages arrive as toasts, never `Alert`.
+3. **Save changes** -> `PUT /api/v1/account` (`first_name`, `last_name`, `email`, `phone`, `locale`); 422 validation messages arrive as toasts, never `Alert`.
 4. **Update password** -> `PUT /api/v1/account/password` (`current_password`, `password`, `password_confirmation`); the screen also enforces minimum 8 characters and a matching confirmation.
-5. Two-factor: `POST /api/v1/account/two-factor/setup` returns `{ secret, qr_code_svg }` (rendered as SVG, with a locally generated QR fallback); `POST .../confirm` with the 6-digit code enables it and shows `recovery_codes`; `POST .../recovery-codes` (password) rotates them; `DELETE /api/v1/account/two-factor` (password) disables it. The Me row reflects `2FA on` / `2FA off`.
-6. Privacy: **Export my data** (`GET /api/v1/account/export`) opens the share sheet with the JSON payload; **Delete my account** requires the password (`DELETE /api/v1/account`) and signs the device out afterwards.
+5. Two-factor: opening the card while 2FA is off calls `POST /api/v1/account/two-factor/setup`, which returns `{ secret, qr_code_svg }` (rendered as SVG, with a locally generated QR fallback) plus a copyable setup key; `POST .../confirm` with the 6-digit code enables it and shows `recovery_codes`; `POST .../recovery-codes` (password) rotates them; `DELETE /api/v1/account/two-factor` (password) disables it. The Me row reflects `2FA on` / `2FA off`.
+6. Privacy: **Export account data** (`GET /api/v1/account/export`) opens the share sheet with the JSON payload; **Permanently delete my account** requires the password, asks for confirmation through `showConfirm`, calls `DELETE /api/v1/account` and signs the device out afterwards.
 7. Me metrics are live: readiness from `GET /api/v1/stats/readiness`, quiz summary from `useQuizPreferences` (last saved question count and time limit), and offline downloads read "None yet" until the offline-pack phase.
 
 ## 2. Live API vs Demo Preview
