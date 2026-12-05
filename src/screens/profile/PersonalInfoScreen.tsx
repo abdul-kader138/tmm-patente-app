@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Modal,
   StyleSheet,
   Switch,
   Text,
@@ -9,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { PhoneInputField } from '../../components/PhoneInputField';
@@ -53,7 +55,9 @@ export const PersonalInfoScreen: React.FC = () => {
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [avatarOverride, setAvatarOverride] = useState<string | null | undefined>(undefined);
+  const [photoSheetOpen, setPhotoSheetOpen] = useState(false);
   const syncedKeyRef = useRef('');
+  const insets = useSafeAreaInsets();
 
   const profile = accountData ?? user ?? null;
   const emailVerified = Boolean(user?.email_verified);
@@ -71,6 +75,9 @@ export const PersonalInfoScreen: React.FC = () => {
       .slice(0, 2)
       .map((part) => part.charAt(0).toUpperCase())
       .join('') || 'U';
+  const accountId = profile?.id != null ? 'ID ' + String(profile.id) : null;
+  const photoSize = 68;
+  const avatarActionLabel = avatarBusy ? 'Uploading photo...' : 'Change photo';
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -145,6 +152,7 @@ export const PersonalInfoScreen: React.FC = () => {
 
   const handlePickAvatar = useCallback(async () => {
     if (avatarBusy) return;
+    setPhotoSheetOpen(false);
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permission.granted) {
@@ -166,6 +174,7 @@ export const PersonalInfoScreen: React.FC = () => {
 
   const handleTakeAvatar = useCallback(async () => {
     if (avatarBusy) return;
+    setPhotoSheetOpen(false);
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
@@ -187,6 +196,7 @@ export const PersonalInfoScreen: React.FC = () => {
 
   const handleRemoveAvatar = useCallback(async () => {
     if (avatarBusy || !avatarUri) return;
+    setPhotoSheetOpen(false);
     setAvatarBusy(true);
     try {
       const updated = await removeAvatar();
@@ -295,126 +305,118 @@ export const PersonalInfoScreen: React.FC = () => {
         </View>
       ) : null}
 
-      {/* Profile photo ---------------------------------------------------- */}
+      {/* Profile header --------------------------------------------------- */}
       <View
         style={[
           styles.card,
+          styles.headerCard,
           { backgroundColor: p.surface, borderColor: p.border },
           cardShadow(2, isDark),
         ]}
       >
-        <View style={styles.identityRow}>
+        <View style={styles.headerRow}>
           <TouchableOpacity
-            style={styles.avatarWrap}
-            onPress={() => void handlePickAvatar()}
+            style={[styles.avatarWrap, { width: photoSize, height: photoSize }]}
+            onPress={() => setPhotoSheetOpen(true)}
             disabled={avatarBusy}
             activeOpacity={0.85}
             accessibilityRole={'button'}
             accessibilityLabel={'Change profile photo'}
           >
-            {avatarUri && !avatarFailed ? (
-              <Image
-                source={{ uri: avatarUri }}
-                style={styles.avatarImage}
-                onError={() => setAvatarFailed(true)}
-              />
-            ) : (
-              <View style={[styles.avatarFallback, { backgroundColor: p.signalTint }]}>
-                <Text style={[styles.avatarInitials, { color: p.signal }]}>{initials}</Text>
-              </View>
-            )}
-            {avatarBusy ? (
-              <View style={styles.avatarBusyOverlay}>
-                <ActivityIndicator size={'small'} color={'#FFFFFF'} />
-              </View>
-            ) : null}
             <View
-              style={[styles.cameraBadge, { backgroundColor: p.signal, borderColor: p.surface }]}
+              style={[
+                styles.avatarRing,
+                {
+                  width: photoSize,
+                  height: photoSize,
+                  borderRadius: photoSize / 2,
+                  borderColor: p.border,
+                  backgroundColor: p.surfaceElevated,
+                },
+              ]}
             >
-              <Ionicons name={'camera'} size={11} color={'#FFFFFF'} />
+              {avatarUri && !avatarFailed ? (
+                <Image
+                  source={{ uri: avatarUri }}
+                  style={[
+                    styles.avatarImage,
+                    { width: photoSize - 2, height: photoSize - 2, borderRadius: (photoSize - 2) / 2 },
+                  ]}
+                  onError={() => setAvatarFailed(true)}
+                />
+              ) : (
+                <View style={[styles.avatarFallback, { backgroundColor: p.signalTint }]}>
+                  <Text style={[styles.avatarInitials, { color: p.signal }]}>{initials}</Text>
+                </View>
+              )}
+              {avatarBusy ? (
+                <View style={[styles.avatarBusyOverlay, { borderRadius: photoSize / 2 }]}>
+                  <ActivityIndicator size={'small'} color={'#FFFFFF'} />
+                </View>
+              ) : null}
             </View>
+            <TouchableOpacity
+              style={[
+                styles.cameraBadge,
+                { backgroundColor: p.signal, borderColor: p.surface },
+              ]}
+              onPress={() => setPhotoSheetOpen(true)}
+              disabled={avatarBusy}
+              activeOpacity={0.85}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Photo options'}
+            >
+              {avatarBusy ? (
+                <ActivityIndicator size={'small'} color={'#FFFFFF'} />
+              ) : (
+                <Ionicons name={'camera'} size={12} color={'#FFFFFF'} />
+              )}
+            </TouchableOpacity>
           </TouchableOpacity>
+
           <View style={styles.identityInfo}>
             <Text style={[styles.identityName, { color: p.textMain }]} numberOfLines={1}>
               {displayName}
             </Text>
-            <View style={styles.identityMetaRow}>
-              <View
-                style={[
-                  styles.tierPill,
-                  { backgroundColor: p.signalTint, borderColor: p.signalTintBorder },
-                ]}
-              >
-                <Text style={[styles.tierPillText, { color: p.signal }]}>STUDENT</Text>
-              </View>
-              <Text style={[styles.identityId, { color: p.textMuted }]} numberOfLines={1}>
-                {'ID ' + (profile?.id ?? '-')}
-              </Text>
-            </View>
-            <Text
-              style={[styles.identityEmail, { color: p.textSecondary }]}
-              numberOfLines={1}
-            >
-              {email || 'No email yet'}
+            <Text style={[styles.identityMeta, { color: p.textMuted }]} numberOfLines={1}>
+              {accountId ? 'Student · ' + accountId : 'Student'}
             </Text>
+            <Text style={[styles.identityEmail, { color: p.textSecondary }]} numberOfLines={1}>
+              {email.trim() || 'No email yet'}
+            </Text>
+            <View style={styles.inlineActions}>
+              <TouchableOpacity
+                onPress={() => setPhotoSheetOpen(true)}
+                disabled={avatarBusy}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6, left: 2, right: 6 }}
+                accessibilityRole={'button'}
+                accessibilityLabel={'Change profile photo'}
+              >
+                <View style={styles.inlineAction}>
+                  <Ionicons name={'camera-outline'} size={13} color={p.signal} />
+                  <Text style={[styles.inlineActionText, { color: p.signal }]}>
+                    {avatarActionLabel}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+              {avatarUri && !avatarFailed ? (
+                <TouchableOpacity
+                  onPress={() => void handleRemoveAvatar()}
+                  disabled={avatarBusy}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 2 }}
+                  accessibilityRole={'button'}
+                  accessibilityLabel={'Remove the profile photo'}
+                >
+                  <Text style={[styles.removeLink, { color: p.textMuted }]}>Remove</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           </View>
         </View>
-
-        <View style={styles.avatarActionsRow}>
-          <TouchableOpacity
-            style={[
-              styles.avatarActionBtn,
-              { borderColor: p.border, backgroundColor: p.surfaceElevated },
-            ]}
-            onPress={() => void handlePickAvatar()}
-            disabled={avatarBusy}
-            activeOpacity={0.8}
-            accessibilityRole={'button'}
-            accessibilityLabel={'Choose a photo from the gallery'}
-          >
-            <Ionicons name={'images-outline'} size={15} color={p.signal} />
-            <Text style={[styles.avatarActionText, { color: p.signal }]}>
-              {avatarBusy ? 'Uploading...' : avatarUri ? 'Change photo' : 'Upload photo'}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.avatarActionBtn,
-              { borderColor: p.border, backgroundColor: p.surfaceElevated },
-            ]}
-            onPress={() => void handleTakeAvatar()}
-            disabled={avatarBusy}
-            activeOpacity={0.8}
-            accessibilityRole={'button'}
-            accessibilityLabel={'Take a photo with the camera'}
-          >
-            <Ionicons name={'camera-outline'} size={15} color={p.signal} />
-            <Text style={[styles.avatarActionText, { color: p.signal }]}>Camera</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.avatarActionBtn,
-              {
-                borderColor: p.dangerBorder,
-                backgroundColor: p.dangerSurface,
-                opacity: avatarUri && !avatarBusy ? 1 : 0.45,
-              },
-            ]}
-            onPress={() => void handleRemoveAvatar()}
-            disabled={!avatarUri || avatarBusy}
-            activeOpacity={0.8}
-            accessibilityRole={'button'}
-            accessibilityLabel={'Remove the profile photo'}
-          >
-            <Ionicons name={'trash-outline'} size={15} color={p.rose} />
-            <Text style={[styles.avatarActionText, { color: p.rose }]}>Remove</Text>
-          </TouchableOpacity>
-        </View>
-        <Text style={[styles.hintText, { color: p.textMuted }]}>
-          Square images look best. Maximum 5 MB.
-        </Text>
       </View>
-
       {/* Basic details ---------------------------------------------------- */}
       <View
         style={[
@@ -538,6 +540,102 @@ export const PersonalInfoScreen: React.FC = () => {
         onPress={() => void handleSaveProfile()}
         p={p}
       />
+
+      {/* Photo action sheet ------------------------------------------------ */}
+      <Modal
+        visible={photoSheetOpen}
+        transparent
+        animationType={'fade'}
+        onRequestClose={() => setPhotoSheetOpen(false)}
+      >
+        <View style={styles.sheetRoot}>
+          <TouchableOpacity
+            style={[styles.sheetBackdrop, { backgroundColor: p.overlay }]}
+            activeOpacity={1}
+            onPress={() => setPhotoSheetOpen(false)}
+            accessibilityRole={'button'}
+            accessibilityLabel={'Close photo options'}
+          />
+          <View
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: p.surface,
+                borderColor: p.border,
+                paddingBottom: insets.bottom + 12,
+              },
+              cardShadow(3, isDark),
+            ]}
+          >
+            <View style={[styles.sheetHandle, { backgroundColor: p.border }]} />
+            <Text style={[styles.sheetTitle, { color: p.textMain }]}>Profile photo</Text>
+            <Text style={[styles.sheetSubtitle, { color: p.textSecondary }]}>
+              Manage how you appear across the app
+            </Text>
+
+            <TouchableOpacity
+              style={[styles.sheetRow, { borderColor: p.border }]}
+              onPress={() => void handlePickAvatar()}
+              disabled={avatarBusy}
+              activeOpacity={0.75}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Choose from library'}
+            >
+              <View style={[styles.sheetIcon, { backgroundColor: p.signalTint }]}>
+                <Ionicons name={'images-outline'} size={17} color={p.signal} />
+              </View>
+              <Text style={[styles.sheetRowText, { color: p.textMain }]}>
+                Choose from Library
+              </Text>
+              <Ionicons name={'chevron-forward'} size={16} color={p.textMuted} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.sheetRow, { borderColor: p.border }]}
+              onPress={() => void handleTakeAvatar()}
+              disabled={avatarBusy}
+              activeOpacity={0.75}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Take photo'}
+            >
+              <View style={[styles.sheetIcon, { backgroundColor: p.signalTint }]}>
+                <Ionicons name={'camera-outline'} size={17} color={p.signal} />
+              </View>
+              <Text style={[styles.sheetRowText, { color: p.textMain }]}>Take Photo</Text>
+              <Ionicons name={'chevron-forward'} size={16} color={p.textMuted} />
+            </TouchableOpacity>
+
+            {avatarUri && !avatarFailed ? (
+              <TouchableOpacity
+                style={[styles.sheetRow, styles.sheetRowLast, { borderColor: p.border }]}
+                onPress={() => void handleRemoveAvatar()}
+                disabled={avatarBusy}
+                activeOpacity={0.75}
+                accessibilityRole={'button'}
+                accessibilityLabel={'Remove photo'}
+              >
+                <View style={[styles.sheetIcon, { backgroundColor: p.dangerSurface }]}>
+                  <Ionicons name={'trash-outline'} size={17} color={p.rose} />
+                </View>
+                <Text style={[styles.sheetRowText, { color: p.rose }]}>Remove Photo</Text>
+                <Ionicons name={'chevron-forward'} size={16} color={p.textMuted} />
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.sheetFooterPad} />
+            )}
+
+            <TouchableOpacity
+              style={[styles.sheetCancel, { backgroundColor: p.surfaceElevated }]}
+              onPress={() => setPhotoSheetOpen(false)}
+              activeOpacity={0.75}
+              accessibilityRole={'button'}
+              accessibilityLabel={'Cancel photo options'}
+            >
+              <Text style={[styles.sheetCancelText, { color: p.textSecondary }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </AccountSubScreen>
   );
 };
@@ -556,58 +654,93 @@ const styles = StyleSheet.create({
   loadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   loadingText: { fontSize: 12, fontWeight: '500' },
   card: { borderWidth: 1, borderRadius: 16, padding: 16, gap: 14 },
-  identityRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  headerCard: { padding: 18, gap: 0 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   avatarWrap: { position: 'relative' },
-  avatarImage: { width: 64, height: 64, borderRadius: 32 },
+  avatarRing: {
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'visible',
+  },
+  avatarImage: { backgroundColor: 'transparent' },
   avatarFallback: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    position: 'absolute',
+    top: 1,
+    left: 1,
+    right: 1,
+    bottom: 1,
+    borderRadius: 33,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarInitials: { fontSize: 22, fontWeight: '800' },
+  avatarInitials: { fontSize: 23, fontWeight: '800', letterSpacing: -0.3 },
   avatarBusyOverlay: {
     position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderRadius: 32,
+    top: 1,
+    left: 1,
+    right: 1,
+    bottom: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.55)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   cameraBadge: {
     position: 'absolute',
-    bottom: -2,
-    right: -2,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    bottom: -1,
+    right: -1,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  identityInfo: { flex: 1, gap: 4 },
-  identityName: { fontSize: 16, fontWeight: '800', letterSpacing: -0.2 },
-  identityMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  tierPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
-  tierPillText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.7 },
-  identityId: { fontSize: 10, fontWeight: '600' },
-  identityEmail: { fontSize: 12, fontWeight: '500' },
-  avatarActionsRow: { flexDirection: 'row', gap: 8 },
-  avatarActionBtn: {
-    flex: 1,
+  identityInfo: { flex: 1, gap: 2 },
+  identityName: { fontSize: 17, fontWeight: '700', letterSpacing: -0.3 },
+  identityMeta: { fontSize: 11.5, fontWeight: '600', marginTop: 1 },
+  identityEmail: { fontSize: 13, fontWeight: '500', marginTop: 3 },
+  inlineActions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 8 },
+  inlineAction: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  inlineActionText: { fontSize: 12, fontWeight: '700' },
+  removeLink: { fontSize: 12, fontWeight: '600' },
+  sheetRoot: { flex: 1, justifyContent: 'flex-end' },
+  sheetBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  sheet: {
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderWidth: 1,
+    paddingTop: 10,
+    paddingHorizontal: 16,
+  },
+  sheetHandle: { alignSelf: 'center', width: 38, height: 4, borderRadius: 2, marginBottom: 12 },
+  sheetTitle: { fontSize: 15, fontWeight: '800' },
+  sheetSubtitle: { fontSize: 11.5, fontWeight: '500', marginTop: 2, marginBottom: 12 },
+  sheetRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    height: 40,
-    borderWidth: 1,
-    borderRadius: 9,
+    gap: 12,
+    paddingVertical: 13,
+    borderBottomWidth: 1,
   },
-  avatarActionText: { fontSize: 12, fontWeight: '700' },
+  sheetRowLast: { borderBottomWidth: 0 },
+  sheetIcon: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  sheetRowText: { flex: 1, fontSize: 14, fontWeight: '600' },
+  sheetFooterPad: { height: 4 },
+  sheetCancel: {
+    height: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 12,
+  },
+  sheetCancelText: { fontSize: 13, fontWeight: '700' },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardHeaderText: { flex: 1 },
   cardTitle: { fontSize: 15, fontWeight: '800' },
