@@ -44,6 +44,9 @@ export type RootStackParamList = {
   Progress: undefined;
   QuizSettings: undefined;
   AccountSettings: undefined;
+  PersonalInfo: undefined;
+  TwoFactor: undefined;
+  PasswordAndDelete: undefined;
   QuizChallenge: undefined;
   LiveDuel:
     | {
