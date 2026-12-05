@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -6,48 +6,238 @@ import {
   TouchableOpacity,
   SafeAreaView,
   ScrollView,
-  Alert,
+  ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
-import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import { ApiError } from '../../api/client';
+import { DemoBadge } from '../../components/DemoBadge';
+import { useApiResource } from '../../hooks/useApiResource';
 import { mockSubscriptionPlans } from '../../api/mockData';
+import {
+  DEFAULT_PLAN_SKUS,
+  PaywallPlans,
+  SubscriptionPlan,
+  fetchPaywallPlans,
+  restorePurchasesOnServer,
+  verifyStorePurchase,
+} from '../../api/paywallApi';
+import {
+  StoreProductsResult,
+  buySubscription,
+  fetchStoreProducts,
+  finishStorePurchase,
+  restoreStorePurchases,
+} from '../../api/storeApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
+
+/** Design snapshot used until the plans endpoint is published. */
+const DEMO_PLANS: SubscriptionPlan[] = mockSubscriptionPlans.map((plan) => ({
+  ...plan,
+  sku: DEFAULT_PLAN_SKUS[plan.id] ?? null,
+}));
 
 export const PaywallScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const { colors } = useTheme();
+  const { entitlements, refreshSession } = useAuth();
+  const { showError, showInfo, showSuccess } = useToast();
 
-  const [selectedPlan, setSelectedPlan] = useState('six_months');
+  const [selectedPlanId, setSelectedPlanId] = useState('six_months');
+  const [busy, setBusy] = useState(false);
+  const [store, setStore] = useState<StoreProductsResult | null>(null);
 
-  const selectedTier = mockSubscriptionPlans.find((p) => p.id === selectedPlan);
+  const { data, error, isDemo: apiIsDemo, refresh } = useApiResource<PaywallPlans>(fetchPaywallPlans, {
+    refetchOnFocus: false,
+  });
 
-  const handleContinue = () => {
-    Alert.alert(
-      'Purchase Confirmation',
-      `You selected ${selectedTier?.title} for ${selectedTier?.price}. Proceed to Google Play / App Store checkout?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Confirm',
-          onPress: () => {
-            Alert.alert('Success', 'Your subscription is now active! All lessons unlocked.', [
-              { text: 'OK', onPress: () => navigation.goBack() },
-            ]);
-          },
-        },
-      ]
-    );
-  };
+  const plans = data?.plans?.length ? data.plans : DEMO_PLANS;
+  const isDemo = apiIsDemo || Boolean(data?.pending);
+  const selectedTier = plans.find((plan) => plan.id === selectedPlanId) ?? plans[0];
 
-  const handleRestore = () => {
-    Alert.alert('Restore Purchases', 'Checking your Apple App Store / Google Play account...', [
-      { text: 'OK' },
-    ]);
-  };
+  const skus = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          plans
+            .map((plan) => plan.sku ?? DEFAULT_PLAN_SKUS[plan.id] ?? null)
+            .filter((sku): sku is string => Boolean(sku)),
+        ),
+      ),
+    [plans],
+  );
+  const skuKey = skus.join(',');
+
+  // Warm the store so the localised price can replace the snapshot price.
+  useEffect(() => {
+    if (skus.length === 0) return undefined;
+    let alive = true;
+    void fetchStoreProducts(skus).then((result) => {
+      if (alive) setStore(result);
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skuKey]);
+
+  const planPrice = useCallback(
+    (plan: SubscriptionPlan) => {
+      const sku = plan.sku ?? DEFAULT_PLAN_SKUS[plan.id] ?? null;
+      const product = sku ? store?.products[sku] : undefined;
+      return product?.displayPrice || plan.price;
+    },
+    [store],
+  );
+
+  const handleContinue = useCallback(async () => {
+    if (busy || !selectedTier) return;
+
+    if (entitlements?.is_active) {
+      showInfo('Your subscription is already active.', 'Already subscribed');
+      return;
+    }
+
+    const sku = selectedTier.sku ?? DEFAULT_PLAN_SKUS[selectedTier.id] ?? null;
+    setBusy(true);
+
+    try {
+      const products = store ?? (await fetchStoreProducts(sku ? [sku] : []));
+      if (!store) setStore(products);
+
+      if (!products.available) {
+        showInfo(
+          products.reason ?? 'In-app purchases are not available on this build.',
+          'Store unavailable',
+        );
+        return;
+      }
+
+      const product = sku ? products.products[sku] : undefined;
+      if (!sku || !product) {
+        showInfo(
+          'This plan is not published in the store yet. It will appear here once the product ids are live.',
+          'Plan not live yet',
+        );
+        return;
+      }
+
+      const outcome = await buySubscription(sku);
+      if (outcome.status === 'cancelled') {
+        showInfo('Purchase cancelled. No charge was made.', 'Cancelled');
+        return;
+      }
+      if (outcome.status === 'failed') {
+        showError(outcome.message, 'Purchase failed');
+        return;
+      }
+
+      const purchase = outcome.purchase;
+      const verdict = await verifyStorePurchase({
+        platform: Platform.OS === 'ios' ? 'ios' : 'android',
+        productId: purchase.productId,
+        transactionId: purchase.id ?? null,
+        purchaseToken: purchase.purchaseToken ?? null,
+      });
+
+      await finishStorePurchase(purchase);
+      await refreshSession();
+
+      if (verdict.granted) {
+        showSuccess(
+          'Your subscription is active - every lesson and quiz is unlocked.',
+          'Welcome to Premium',
+          () => navigation.goBack(),
+        );
+      } else if (verdict.pending) {
+        showInfo(
+          'Payment received. Premium unlocks as soon as purchase verification is live; your account refreshes on the next launch.',
+          'Verification pending',
+          () => navigation.goBack(),
+        );
+      } else {
+        showInfo(
+          verdict.message ?? 'Purchase received. Refresh your profile in a moment to see the new entitlement.',
+          'Almost there',
+        );
+      }
+    } catch (err) {
+      showError(
+        err instanceof ApiError ? err.message : 'Something went wrong while completing the purchase.',
+        'Purchase failed',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    busy,
+    entitlements?.is_active,
+    navigation,
+    refreshSession,
+    selectedTier,
+    showError,
+    showInfo,
+    showSuccess,
+    store,
+  ]);
+
+  const handleRestore = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+
+    try {
+      const restored = await restoreStorePurchases();
+
+      if (!restored.available) {
+        showInfo(restored.reason ?? 'Restoring purchases needs the store build.', 'Store unavailable');
+        return;
+      }
+      if (restored.purchases.length === 0) {
+        showInfo('No previous purchases were found for this account.', 'Nothing to restore');
+        return;
+      }
+
+      const active = restored.purchases.filter(
+        (item) => item.purchaseState === 'purchased' || !item.purchaseState,
+      );
+      const verdict = await restorePurchasesOnServer(
+        active.map((item) => ({
+          platform: Platform.OS === 'ios' ? 'ios' : 'android',
+          productId: item.productId,
+          transactionId: item.id ?? null,
+          purchaseToken: item.purchaseToken ?? null,
+        })),
+      );
+
+      await Promise.all(active.map((item) => finishStorePurchase(item)));
+      await refreshSession();
+
+      if (verdict.granted) {
+        showSuccess('Your subscription has been restored.', 'Restored', () => navigation.goBack());
+      } else if (verdict.pending) {
+        showInfo(
+          'Purchases restored on this device. Premium reactivates once server verification is live.',
+          'Restored on device',
+        );
+      } else {
+        showInfo(
+          'Store purchases were found, but the backend has no active subscription for this account yet.',
+          'Not active yet',
+        );
+      }
+    } catch (err) {
+      showError(err instanceof ApiError ? err.message : 'Restoring purchases failed.', 'Restore failed');
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, navigation, refreshSession, showError, showInfo, showSuccess]);
 
   const features = [
     'All 7,000+ ministerial quizzes, translated',
@@ -63,12 +253,31 @@ export const PaywallScreen: React.FC = () => {
       {/* Top Close Button */}
       <View style={styles.topBar}>
         <View style={{ width: 36 }} />
-        <TouchableOpacity style={styles.closeBtn} onPress={() => navigation.goBack()}>
+        <TouchableOpacity
+          style={styles.closeBtn}
+          onPress={() => navigation.goBack()}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+        >
           <Ionicons name="close" size={24} color={colors.textPrimary} />
         </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <DemoBadge visible={isDemo} style={styles.demoBadge} />
+
+        {error && !isDemo ? (
+          <View style={[styles.errorBar, { backgroundColor: colors.errorLight, borderColor: colors.error }]}>
+            <Ionicons name="cloud-offline-outline" size={15} color={colors.error} />
+            <Text style={[styles.errorText, { color: colors.error }]} numberOfLines={2}>
+              {error}
+            </Text>
+            <TouchableOpacity onPress={refresh} accessibilityRole="button" accessibilityLabel="Retry">
+              <Text style={[styles.errorRetry, { color: colors.error }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {/* Crown Icon Box */}
         <View style={[styles.crownBox, { backgroundColor: '#F59E0B' }]}>
           <Ionicons name="ribbon" size={32} color="#FFFFFF" />
@@ -91,8 +300,8 @@ export const PaywallScreen: React.FC = () => {
 
         {/* 3 Subscription Cards */}
         <View style={styles.plansContainer}>
-          {mockSubscriptionPlans.map((plan) => {
-            const isSelected = selectedPlan === plan.id;
+          {plans.map((plan) => {
+            const isSelected = selectedPlanId === plan.id;
 
             return (
               <TouchableOpacity
@@ -105,8 +314,11 @@ export const PaywallScreen: React.FC = () => {
                     borderWidth: isSelected ? 2 : 1,
                   },
                 ]}
-                onPress={() => setSelectedPlan(plan.id)}
+                onPress={() => setSelectedPlanId(plan.id)}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
+                accessibilityLabel={plan.title + ' ' + planPrice(plan)}
               >
                 {plan.isBest && (
                   <View style={[styles.bestPill, { backgroundColor: colors.primary }]}>
@@ -115,10 +327,12 @@ export const PaywallScreen: React.FC = () => {
                 )}
 
                 <Text style={[styles.planTitle, { color: colors.textMuted }]}>{plan.title}</Text>
-                <Text style={[styles.planPrice, { color: colors.textPrimary }]}>{plan.price}</Text>
-                <Text style={[styles.planSubtitle, { color: colors.textMuted }]}>
-                  {plan.subtitle}
-                </Text>
+                <Text style={[styles.planPrice, { color: colors.textPrimary }]}>{planPrice(plan)}</Text>
+                {plan.subtitle ? (
+                  <Text style={[styles.planSubtitle, { color: colors.textMuted }]} numberOfLines={2}>
+                    {plan.subtitle}
+                  </Text>
+                ) : null}
               </TouchableOpacity>
             );
           })}
@@ -128,15 +342,31 @@ export const PaywallScreen: React.FC = () => {
       {/* Bottom CTA & Legal */}
       <View style={[styles.bottomBar, { borderTopColor: colors.borderLight }]}>
         <TouchableOpacity
-          style={[styles.continueButton, { backgroundColor: colors.primary }]}
+          style={[
+            styles.continueButton,
+            { backgroundColor: colors.primary, opacity: busy ? 0.85 : 1 },
+          ]}
           onPress={handleContinue}
+          disabled={busy}
+          activeOpacity={0.9}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: busy, busy }}
+          accessibilityLabel="Continue to purchase"
         >
-          <Text style={styles.continueButtonText}>Continue · {selectedTier?.price}</Text>
+          {busy ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={styles.continueButtonText}>
+              {'Continue · ' + (selectedTier ? planPrice(selectedTier) : '')}
+            </Text>
+          )}
         </TouchableOpacity>
 
         <View style={styles.legalRow}>
-          <TouchableOpacity onPress={handleRestore}>
-            <Text style={[styles.legalLink, { color: colors.textMuted }]}>Restore purchase</Text>
+          <TouchableOpacity onPress={handleRestore} disabled={busy} accessibilityRole="button">
+            <Text style={[styles.legalLink, { color: colors.textMuted, opacity: busy ? 0.5 : 1 }]}>
+              Restore purchase
+            </Text>
           </TouchableOpacity>
           <Text style={{ color: colors.textMuted }}>·</Text>
           <TouchableOpacity>
@@ -168,6 +398,30 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: 20,
     paddingBottom: 20,
+  },
+  demoBadge: {
+    marginBottom: 12,
+  },
+  errorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 16,
+    includeFontPadding: false,
+  },
+  errorRetry: {
+    fontSize: 12,
+    fontWeight: '700',
+    includeFontPadding: false,
   },
   crownBox: {
     width: 60,

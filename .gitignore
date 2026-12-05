@@ -22,3 +22,12 @@ src - Copy/
 start_emulator.bat
 swagger.json
 !assets/**/*.png
+
+# Generated native project (regenerate with: npx expo prebuild --platform android)
+/android/
+
+# Local agent tooling
+/.pi/
+
+# Throwaway Metro export checks
+/.expo-export-check/

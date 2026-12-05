@@ -1,19 +1,26 @@
-import React, { useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
+  RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path, Rect, Circle } from 'react-native-svg';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as Speech from 'expo-speech';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
 import { Ionicons } from '@expo/vector-icons';
 import { mockCarParts } from '../../api/mockData';
+import { CarPartItem, CarPartsOverview, fetchCarParts } from '../../api/practicalContentApi';
+import { useApiResource } from '../../hooks/useApiResource';
+import { DemoBadge } from '../../components/DemoBadge';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -59,6 +66,28 @@ const HOTSPOTS: { id: number; x: number; y: number }[] = [
 ];
 
 /* -------------------------------------------------------------------------- */
+/* Rows (live API + design snapshot share one shape)                          */
+/* -------------------------------------------------------------------------- */
+
+type PartCategory = 'exterior' | 'dashboard' | 'engine';
+
+interface PartRow {
+  id: number;
+  name: string;
+  translation: string;
+  audioDuration: string;
+  description: string;
+}
+
+const toRow = (part: CarPartItem): PartRow => ({
+  id: part.id,
+  name: part.name,
+  translation: part.translation,
+  audioDuration: part.audioDuration,
+  description: part.description,
+});
+
+/* -------------------------------------------------------------------------- */
 /* Screen                                                                     */
 /* -------------------------------------------------------------------------- */
 
@@ -67,10 +96,71 @@ export const CarPartsScreen: React.FC = () => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
 
-  const [activeTab, setActiveTab] = useState<'exterior' | 'dashboard' | 'engine'>('exterior');
-  const [selectedPartId, setSelectedPartId] = useState<number>(1);
+  const { showInfo, showError } = useToast();
 
-  const parts = mockCarParts[activeTab];
+  const loadCarParts = useCallback(() => fetchCarParts(), []);
+  const {
+    data,
+    loading,
+    refreshing,
+    refresh,
+    isDemo: apiIsDemo,
+    error,
+  } = useApiResource<CarPartsOverview>(loadCarParts);
+
+  const isDemo = apiIsDemo || Boolean(data?.pending);
+
+  const [activeTab, setActiveTab] = useState<PartCategory>('exterior');
+  const [selectedPartId, setSelectedPartId] = useState<number>(1);
+  const [speakingId, setSpeakingId] = useState<number | null>(null);
+
+  const parts = useMemo<PartRow[]>(() => {
+    if (isDemo) return mockCarParts[activeTab].map((part) => ({ ...part, description: '' }));
+    return (data?.parts ?? []).filter((part) => part.category === activeTab).map(toRow);
+  }, [activeTab, data, isDemo]);
+
+  const totalParts = isDemo ? 42 : data?.totalCount ?? 0;
+  const selectedPart = parts.find((part) => part.id === selectedPartId) ?? null;
+
+  /* ---- text to speech (Italian pronunciation, as in the design) ---- */
+  useEffect(
+    () => () => {
+      void Speech.stop();
+    },
+    [],
+  );
+
+  const stopSpeech = useCallback(() => {
+    void Speech.stop();
+    setSpeakingId(null);
+  }, []);
+
+  const speakPart = useCallback(
+    (part: PartRow) => {
+      const wasSpeaking = speakingId === part.id;
+      void Speech.stop();
+
+      if (wasSpeaking) {
+        setSpeakingId(null);
+        return;
+      }
+
+      setSpeakingId(part.id);
+      try {
+        Speech.speak(part.name, {
+          language: 'it-IT',
+          rate: 0.9,
+          onDone: () => setSpeakingId(null),
+          onStopped: () => setSpeakingId(null),
+          onError: () => setSpeakingId(null),
+        });
+      } catch {
+        setSpeakingId(null);
+        showError('Text-to-speech is not available on this device.');
+      }
+    },
+    [speakingId, showError],
+  );
 
   const handleBack = useCallback(() => {
     if (navigation.canGoBack()) {
@@ -105,12 +195,13 @@ export const CarPartsScreen: React.FC = () => {
         <View style={styles.headerCenter}>
           <Text style={[styles.title, { color: colors.textPrimary }]}>Car parts</Text>
           <Text style={[styles.subtitle, { color: colors.textMuted }]}>
-            42 parts · Italian + English
+            {totalParts} parts · Italian + English
           </Text>
         </View>
 
         <TouchableOpacity
           style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+          onPress={() => showInfo('Part search is coming soon.')}
           accessibilityRole="button"
           accessibilityLabel="Search parts"
         >
@@ -126,7 +217,10 @@ export const CarPartsScreen: React.FC = () => {
             <TouchableOpacity
               key={tab.key}
               style={[styles.tabBtn, isActive && [styles.tabBtnActive, { backgroundColor: colors.card }]]}
-              onPress={() => setActiveTab(tab.key)}
+              onPress={() => {
+                stopSpeech();
+                setActiveTab(tab.key);
+              }}
               accessibilityRole="button"
               accessibilityState={{ selected: isActive }}
             >
@@ -146,7 +240,31 @@ export const CarPartsScreen: React.FC = () => {
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={refresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
       >
+        <DemoBadge visible={isDemo} />
+
+        {error && !isDemo ? (
+          <View
+            style={[styles.errorBar, { backgroundColor: colors.errorLight, borderColor: colors.border }]}
+          >
+            <Ionicons name="cloud-offline-outline" size={16} color={colors.error} />
+            <Text style={[styles.errorText, { color: colors.textPrimary }]} numberOfLines={3}>
+              {error}
+            </Text>
+            <TouchableOpacity onPress={refresh} accessibilityRole="button" accessibilityLabel="Retry">
+              <Text style={[styles.errorRetry, { color: colors.primary }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {/* Interactive Diagram Area */}
         <View style={[styles.diagramCard, { backgroundColor: colors.cardHighlight }]}>
           <View style={styles.groundLine} />
@@ -166,7 +284,11 @@ export const CarPartsScreen: React.FC = () => {
                   backgroundColor: colors.primary,
                 },
               ]}
-              onPress={() => setSelectedPartId(spot.id)}
+              onPress={() => {
+                setSelectedPartId(spot.id);
+                const part = parts.find((item) => item.id === spot.id);
+                if (part) speakPart(part);
+              }}
               hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               accessibilityRole="button"
               accessibilityLabel={`Part ${spot.id}`}
@@ -180,7 +302,25 @@ export const CarPartsScreen: React.FC = () => {
           Tap a number to hear the Italian name and its explanation.
         </Text>
 
+        {selectedPart?.description ? (
+          <Text style={[styles.partDescription, { color: colors.textMuted }]}>
+            {selectedPart.description}
+          </Text>
+        ) : null}
+
         {/* Numbered Parts List */}
+        {!isDemo && loading && parts.length === 0 ? (
+          <View style={styles.loaderRow}>
+            <ActivityIndicator color={colors.primary} />
+          </View>
+        ) : null}
+
+        {!isDemo && !loading && parts.length === 0 ? (
+          <Text style={[styles.emptyNote, { color: colors.textMuted }]}>
+            No parts published in this section yet. Pull down to refresh.
+          </Text>
+        ) : null}
+
         <View style={styles.partsList}>
           {parts.map((item) => {
             const isSelected = selectedPartId === item.id;
@@ -224,10 +364,22 @@ export const CarPartsScreen: React.FC = () => {
 
                 <TouchableOpacity
                   style={[styles.audioIconBtn, { backgroundColor: colors.primaryLight }]}
+                  onPress={() => {
+                    setSelectedPartId(item.id);
+                    speakPart(item);
+                  }}
                   accessibilityRole="button"
-                  accessibilityLabel={`Play audio for ${item.name}`}
+                  accessibilityLabel={
+                    speakingId === item.id
+                      ? `Stop audio for ${item.name}`
+                      : `Play audio for ${item.name}`
+                  }
                 >
-                  <Ionicons name="volume-high" size={16} color={colors.primary} />
+                  <Ionicons
+                    name={speakingId === item.id ? 'stop' : 'volume-high'}
+                    size={16}
+                    color={colors.primary}
+                  />
                 </TouchableOpacity>
               </TouchableOpacity>
             );
@@ -398,5 +550,42 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+
+  /* Live-data extras (fallback banner, section note, part explanation) */
+  errorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  errorRetry: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  loaderRow: {
+    paddingVertical: 18,
+    alignItems: 'center',
+  },
+  emptyNote: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    textAlign: 'center',
+    paddingVertical: 12,
+  },
+  partDescription: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    textAlign: 'center',
+    marginBottom: 12.5,
   },
 });

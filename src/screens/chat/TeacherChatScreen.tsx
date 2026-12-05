@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,7 @@ import {
   Keyboard,
   Modal,
   Pressable,
-  Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -22,7 +22,12 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
 import { Ionicons } from '@expo/vector-icons';
+import { useChatThread } from '../../hooks/useChatThread';
+import type { ChatThreadItem } from '../../hooks/useChatThread';
+import { chatTimeLabel } from '../../api/chatApi';
+import { DemoBadge } from '../../components/DemoBadge';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -36,6 +41,8 @@ interface QuizAttachment {
   text: string;
 }
 
+type PendingFlag = 'sending' | 'failed';
+
 interface ChatMessage {
   id: string;
   sender: 'me' | 'teacher';
@@ -43,9 +50,11 @@ interface ChatMessage {
   quiz?: QuizAttachment;
   image?: { uri: string; aspectRatio: number };
   voice?: { duration: string; caption?: string };
+  /** Only set on messages typed here that the server has not acknowledged yet. */
+  pending?: PendingFlag;
 }
 
-/** TODO: replace with the real conversation source (API / store). */
+/** Design snapshot shown under the live thread while /chat/messages is missing. */
 const SEED_MESSAGES: ChatMessage[] = [
   {
     id: 'seed-1',
@@ -69,6 +78,27 @@ const SEED_MESSAGES: ChatMessage[] = [
   },
   { id: 'seed-4', sender: 'me', text: 'Clear now, thank you!' },
 ];
+
+/** Maps an API thread item onto the teacher-chat message model. */
+function toTeacherMessage(item: ChatThreadItem): ChatMessage | null {
+  const { message, outgoing } = item;
+  const sender: ChatMessage['sender'] = message.from === 'support' ? 'teacher' : 'me';
+  const pending: PendingFlag | undefined =
+    outgoing && outgoing.status !== 'local' ? outgoing.status : undefined;
+
+  // System notes have no bubble in this design.
+  if (message.kind === 'system') return null;
+
+  if (message.kind === 'image') {
+    const uri = message.attachmentUrl;
+    if (!uri) return null;
+    return { id: item.key, sender, image: { uri, aspectRatio: 4 / 3 }, pending };
+  }
+
+  const text = message.kind === 'audio' ? '🎤 ' + (message.text || 'Voice message') : message.text;
+  if (!text) return null;
+  return { id: item.key, sender, text, pending };
+}
 
 /* Emoji picker content (plain unicode — no extra package needed) */
 const EMOJIS = [
@@ -170,7 +200,7 @@ const Waveform: React.FC = () => (
 /* Message bubbles                                                            */
 /* -------------------------------------------------------------------------- */
 
-const MessageBubble: React.FC<{ message: ChatMessage }> = React.memo(({ message }) => {
+const MessageBubble: React.FC<{ message: ChatMessage; onRetry: (id: string) => void }> = React.memo(({ message, onRetry }) => {
   const { colors } = useTheme();
   const { sender, text, quiz, image, voice } = message;
 
@@ -184,6 +214,7 @@ const MessageBubble: React.FC<{ message: ChatMessage }> = React.memo(({ message 
             { backgroundColor: colors.primary },
             image && styles.userBubbleImage,
             imageOnly && styles.userBubbleImageOnly,
+            message.pending === 'sending' && styles.sendingBubble,
           ]}
         >
           {image ? (
@@ -211,6 +242,17 @@ const MessageBubble: React.FC<{ message: ChatMessage }> = React.memo(({ message 
             <Text style={[styles.userMsgText, image && styles.captionText]}>{text}</Text>
           ) : null}
         </View>
+        {message.pending === 'failed' ? (
+          <TouchableOpacity
+            style={styles.retryRow}
+            onPress={() => onRetry(message.id)}
+            accessibilityRole="button"
+            accessibilityLabel="Retry sending message"
+          >
+            <Ionicons name="refresh" size={11} color="#DC2626" />
+            <Text style={styles.retryText}>Not sent · Retry</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   }
@@ -253,11 +295,22 @@ const MessageBubble: React.FC<{ message: ChatMessage }> = React.memo(({ message 
 /* -------------------------------------------------------------------------- */
 
 export const TeacherChatScreen: React.FC = () => {
+  const { showError, showInfo } = useToast();
   const navigation = useNavigation<NavigationProp>();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
 
-  const [messages, setMessages] = useState<ChatMessage[]>(SEED_MESSAGES);
+  const { items, loading, isDemo, online, sendText, sendAttachment, retry } =
+    useChatThread('teacher');
+
+  // Live thread when the API answers, design snapshot underneath it when the endpoint is missing.
+  const messages = useMemo<ChatMessage[]>(() => {
+    const live = items
+      .map(toTeacherMessage)
+      .filter((message): message is ChatMessage => message !== null);
+    return isDemo ? [...SEED_MESSAGES, ...live] : live;
+  }, [items, isDemo]);
+
   const [messageText, setMessageText] = useState('');
   const [selection, setSelection] = useState({ start: 0, end: 0 });
   const [pendingImage, setPendingImage] = useState<ChatMessage['image'] | null>(null);
@@ -266,7 +319,6 @@ export const TeacherChatScreen: React.FC = () => {
 
   const listRef = useRef<any>(null);
   const inputRef = useRef<any>(null);
-  const idCounter = useRef(0);
 
   const canSend = messageText.trim().length > 0 || !!pendingImage;
 
@@ -309,9 +361,9 @@ export const TeacherChatScreen: React.FC = () => {
       // Keep the bubble sensible for very tall / very wide photos.
       setPendingImage({ uri: asset.uri, aspectRatio: Math.min(1.8, Math.max(0.6, ratio)) });
     } catch {
-      Alert.alert('Gallery', "Couldn't open your photo library. Please try again.");
+      showError("Couldn't open your photo library. Please try again.");
     }
-  }, []);
+  }, [showError]);
 
   const openMenu = useCallback(() => {
     Keyboard.dismiss();
@@ -361,20 +413,20 @@ export const TeacherChatScreen: React.FC = () => {
     const text = messageText.trim();
     if (!text && !pendingImage) return;
 
-    idCounter.current += 1;
-    const outgoing: ChatMessage = {
-      id: `local-${Date.now()}-${idCounter.current}`,
-      sender: 'me',
-      text: text || undefined,
-      image: pendingImage ?? undefined,
-    };
+    if (pendingImage) {
+      // The photo goes up as multipart, with the typed text as its caption.
+      sendAttachment(
+        { uri: pendingImage.uri, name: 'photo.jpg', type: 'image/jpeg' },
+        text || undefined
+      );
+    } else {
+      sendText(text);
+    }
 
-    // TODO: call the chat API here and reconcile the id / delivery state from the response.
-    setMessages((prev) => [...prev, outgoing]);
     setMessageText('');
     setSelection({ start: 0, end: 0 });
     setPendingImage(null);
-  }, [messageText, pendingImage]);
+  }, [messageText, pendingImage, sendAttachment, sendText]);
 
   return (
     <SafeAreaView
@@ -399,7 +451,7 @@ export const TeacherChatScreen: React.FC = () => {
 
           <View style={[styles.avatarBox, { backgroundColor: TEACHER_BG }]}>
             <Text style={[styles.avatarText, { color: TEACHER_TEXT }]}>SM</Text>
-            <View style={[styles.onlineDot, { backgroundColor: colors.success }]} />
+            {online ? <View style={[styles.onlineDot, { backgroundColor: colors.success }]} /> : null}
           </View>
 
           <View style={styles.headerText}>
@@ -411,12 +463,15 @@ export const TeacherChatScreen: React.FC = () => {
 
           <TouchableOpacity
             style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+            onPress={() => showInfo('Video calls with your instructor are coming soon.')}
             accessibilityRole="button"
             accessibilityLabel="Start video call"
           >
             <PlayBoxGlyph color={colors.textPrimary} />
           </TouchableOpacity>
         </View>
+
+        <DemoBadge visible={isDemo} style={styles.demoBadge} />
 
         {/* Messages */}
         <ScrollView
@@ -427,13 +482,33 @@ export const TeacherChatScreen: React.FC = () => {
           onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
         >
           {/* Date stamp */}
-          <View style={[styles.dateStamp, { backgroundColor: colors.chipBackground }]}>
-            <Text style={[styles.dateText, { color: colors.textMuted }]}>Today</Text>
-          </View>
+          {messages.length > 0 ? (
+            <View style={[styles.dateStamp, { backgroundColor: colors.chipBackground }]}>
+              <Text style={[styles.dateText, { color: colors.textMuted }]}>Today</Text>
+            </View>
+          ) : null}
 
           {messages.map((m) => (
-            <MessageBubble key={m.id} message={m} />
+            <MessageBubble key={m.id} message={m} onRetry={retry} />
           ))}
+
+          {messages.length === 0 ? (
+            <View style={styles.chatEmpty}>
+              {loading ? (
+                <ActivityIndicator color={colors.primary} />
+              ) : (
+                <>
+                  <Ionicons name="chatbubbles-outline" size={34} color={colors.border} />
+                  <Text style={[styles.emptyChatTitle, { color: colors.textPrimary }]}>
+                    No messages yet
+                  </Text>
+                  <Text style={[styles.emptyChatSub, { color: colors.textMuted }]}>
+                    Ask your instructor anything about the theory or practical exam.
+                  </Text>
+                </>
+              )}
+            </View>
+          ) : null}
         </ScrollView>
 
         {/* Pending photo preview */}
@@ -597,6 +672,24 @@ export default TeacherChatScreen;
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  sendingBubble: { opacity: 0.6 },
+  retryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+  },
+  retryText: { fontSize: 11, lineHeight: 14, fontWeight: '600', color: '#DC2626' },
+  demoBadge: { marginHorizontal: 16, marginTop: 2 },
+  chatEmpty: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 40,
+    paddingTop: 60,
+    gap: 6,
+  },
+  emptyChatTitle: { fontSize: 15, lineHeight: 20, fontWeight: '700', marginTop: 4 },
+  emptyChatSub: { fontSize: 13, lineHeight: 18, textAlign: 'center' },
 
   /* Header */
   header: {

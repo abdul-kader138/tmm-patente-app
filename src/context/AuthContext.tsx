@@ -70,6 +70,8 @@ interface AuthContextValue {
   enterGuestMode: () => Promise<void>;
   completeOnboarding: (options?: { asGuest?: boolean }) => Promise<void>;
   refreshSession: () => Promise<void>;
+  /** Merges a freshly loaded account profile into the cached session (avatar, name, phone, 2FA flag). */
+  applyAccountProfile: (patch: Partial<Customer>) => Promise<void>;
   updateStudyLanguage: (code: StudyLanguageCode) => Promise<void>;
   setItalianSideBySidePref: (enabled: boolean) => Promise<void>;
 }
@@ -343,16 +345,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [enterGuestMode],
   );
 
+  /**
+   * Revokes the session server-side first (`POST /api/v1/auth/logout`, still
+   * authenticated by the active bearer token), then wipes it locally. The
+   * network call is best effort, so an offline or already-expired session
+   * still logs out on this device and never rejects.
+   */
   const logout = useCallback(async () => {
     authEpochRef.current += 1;
+
     try {
       await authApi.logout();
     } catch {
-      // Token will still be cleared locally in authApi.logout().finally; ensure clean state below.
+      // Offline, expired or already revoked: clearing locally is still correct.
+    } finally {
+      try {
+        await api.clearToken();
+        await AsyncStorage.removeItem(STORAGE_KEYS.GUEST_MODE);
+        setGuestMode(false);
+        await clearCachedAuth();
+      } catch {
+        // Storage trouble must not trap the user in a half-logged-out state.
+        setUser(null);
+        setEntitlements(null);
+        setGuestMode(false);
+      }
     }
-    await AsyncStorage.removeItem(STORAGE_KEYS.GUEST_MODE);
-    setGuestMode(false);
-    await clearCachedAuth();
   }, [clearCachedAuth]);
 
   const refreshSession = useCallback(async () => {
@@ -366,6 +384,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
   }, [clearCachedAuth, hydrateLiveProfile]);
+
+  const applyAccountProfile = useCallback(
+    async (patch: Partial<Customer>) => {
+      if (!user) return;
+      const next: Customer = { ...user, ...patch };
+      if (patch.first_name !== undefined || patch.last_name !== undefined) {
+        next.name = `${next.first_name} ${next.last_name}`.trim() || next.name;
+      }
+      await persistSessionData(next, entitlements);
+    },
+    [entitlements, persistSessionData, user],
+  );
 
   const updateStudyLanguage = useCallback(
     async (code: StudyLanguageCode) => {
@@ -415,6 +445,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       enterGuestMode,
       completeOnboarding,
       refreshSession,
+      applyAccountProfile,
       updateStudyLanguage,
       setItalianSideBySidePref,
     }),
@@ -437,6 +468,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       enterGuestMode,
       completeOnboarding,
       refreshSession,
+      applyAccountProfile,
       updateStudyLanguage,
       setItalianSideBySidePref,
     ],

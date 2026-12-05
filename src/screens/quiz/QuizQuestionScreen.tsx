@@ -427,6 +427,10 @@ export const QuizQuestionScreen: React.FC = () => {
 
   const scrollRef = useRef<any>(null);
   const paramTopicId = route.params?.topicId;
+  const preloadedQuestions = route.params?.questions;
+  const initialSeconds = route.params?.timeLimitMinutes
+    ? route.params.timeLimitMinutes * 60
+    : INITIAL_SECONDS;
 
   // Session
   const [resolvedTopicId, setResolvedTopicId] = useState(paramTopicId ?? 1);
@@ -437,8 +441,8 @@ export const QuizQuestionScreen: React.FC = () => {
   const [selected, setSelected] = useState<Answer | null>(null);
 
   // Timer
-  const [secondsLeft, setSecondsLeft] = useState(INITIAL_SECONDS);
-  const endAtRef = useRef(Date.now() + INITIAL_SECONDS * 1000);
+  const [secondsLeft, setSecondsLeft] = useState(initialSeconds);
+  const endAtRef = useRef(Date.now() + initialSeconds * 1000);
   const timeUpShownRef = useRef(false);
 
   // Audio / bookmarks
@@ -455,13 +459,23 @@ export const QuizQuestionScreen: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     void (async () => {
+      // A custom sheet arrives already built, so there is nothing to fetch.
+      if (preloadedQuestions && preloadedQuestions.length > 0) {
+        setResolvedTopicId(preloadedQuestions[0].topicId || paramTopicId || 1);
+        setQuestions(preloadedQuestions);
+        setResults(Array.from({ length: preloadedQuestions.length }, () => null));
+        endAtRef.current = Date.now() + initialSeconds * 1000;
+        setLoading(false);
+        return;
+      }
+
       try {
         const res = await fetchTopicQuestions(paramTopicId, selectedLang || 'en');
         if (!mounted) return;
         setResolvedTopicId(res.topicId);
         setQuestions(res.questions);
         setResults(Array.from({ length: res.questions.length }, () => null));
-        endAtRef.current = Date.now() + INITIAL_SECONDS * 1000;
+        endAtRef.current = Date.now() + initialSeconds * 1000;
       } catch (err: any) {
         if (!mounted) return;
         showError(err?.message || 'Could not load quiz questions.', 'Quiz Error');
@@ -473,7 +487,7 @@ export const QuizQuestionScreen: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [navigation, paramTopicId, selectedLang, showError]);
+  }, [navigation, paramTopicId, preloadedQuestions, initialSeconds, selectedLang, showError]);
 
   const totalCount = questions.length;
   const question = questions[index];

@@ -1,14 +1,27 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import Svg, { Circle, G } from 'react-native-svg';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { Ionicons } from '@expo/vector-icons';
 import { mockDuelData } from '../../api/mockData';
+import { useApiResource } from '../../hooks/useApiResource';
+import { DemoBadge } from '../../components/DemoBadge';
+import {
+  ChallengeMode,
+  ChallengeResultPayload,
+  DuelState,
+  fetchDuelState,
+  submitChallengeResult,
+} from '../../api/challengeApi';
+
+type Route = RouteProp<RootStackParamList, 'LiveDuel'>;
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -24,14 +37,19 @@ const CURRENT_INDEX = 8; // Q9 of 10 in the design snapshot
 const ROUND_SECONDS = 10;
 const INITIAL_SECONDS = 6; // design snapshot: 6 s left
 const RESULT_DELAY_MS = 1500;
-const USER_INITIALS = 'RU'; // TODO: take from the signed-in profile
+const POLL_INTERVAL_MS = 2000;
+const FALLBACK_INITIALS = 'RU';
 
-/**
- * TODO: take the correct answer from the question payload.
- * The previous implementation treated "F" as correct, so that is kept here.
- */
+/** Design snapshot values, used until the duel state endpoint is live. */
 const CORRECT_ANSWER: Choice = 'F';
-const OPPONENT_ANSWERED = true; // TODO: drive from the live duel socket
+const OPPONENT_ANSWERED = true;
+
+function initialsFrom(name: string | null | undefined): string {
+  const parts = String(name ?? '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return FALLBACK_INITIALS;
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
 
 // Rounds 1-8 are already played in the snapshot (round 3 was wrong).
 const INITIAL_RESULTS: RoundResult[] = Array.from({ length: TOTAL_QUESTIONS }, (_, i) =>
@@ -130,19 +148,74 @@ const ChoiceButton = memo(({ letter, label, state, disabled, onPress }: ChoiceBu
 
 export const LiveDuelScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
+  const route = useRoute<Route>();
   const { colors, isDark } = useTheme();
+  const { user } = useAuth();
+  const { showInfo } = useToast();
 
   const duel = mockDuelData.activeDuel;
 
+  const roomId = route.params?.roomId ?? null;
+  const inviteCode = route.params?.inviteCode ?? null;
+  const mode: ChallengeMode = route.params?.mode ?? 'random';
+
+  const [shouldPoll, setShouldPoll] = useState(false);
+  const loadState = useCallback(() => fetchDuelState(roomId), [roomId]);
+  const {
+    data: state,
+    error,
+    refresh,
+    isDemo: apiIsDemo,
+  } = useApiResource<DuelState>(loadState, {
+    pollIntervalMs: shouldPoll ? POLL_INTERVAL_MS : 0,
+  });
+
+  const isDemo = apiIsDemo || Boolean(state?.pending);
+
+  // Live payload wins; the design snapshot stays behind <DemoBadge /> until the
+  // duel routes are published.
+  const live = state && !isDemo ? state : null;
+  const liveQuestion = live?.question ?? null;
+  const totalQuestions = live ? Math.max(1, live.questionsCount) : TOTAL_QUESTIONS;
+  const currentIndex = live
+    ? Math.min(totalQuestions - 1, Math.max(0, live.questionIndex))
+    : CURRENT_INDEX;
+  const opponentName = live?.opponent || duel.opponentName;
+  const opponentInitials = live?.opponentInitials || duel.opponentInitials;
+  const correctAnswer: Choice = liveQuestion?.answer ?? CORRECT_ANSWER;
+  const opponentAnswered = live ? live.opponentAnswered : OPPONENT_ANSWERED;
+  const questionItalian = liveQuestion?.italian || duel.question.textItalian;
+  const questionTranslation = liveQuestion?.translation || duel.question.translation;
+  const questionImage = liveQuestion?.imageUrl ?? null;
+  const userInitials = initialsFrom(user?.name);
+
   const [userScore, setUserScore] = useState<number>(duel.userScore);
-  const [opponentScore] = useState<number>(duel.opponentScore);
+  const [opponentScore, setOpponentScore] = useState<number>(duel.opponentScore);
   const [secondsLeft, setSecondsLeft] = useState(INITIAL_SECONDS);
   const [selectedAns, setSelectedAns] = useState<Choice | null>(null);
   const [resolved, setResolved] = useState(false);
   const [results, setResults] = useState<RoundResult[]>(INITIAL_RESULTS);
 
   const resolvedRef = useRef(false);
+  const seededRef = useRef(false);
   const navTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Seed the local round once from the server snapshot; later polls only follow
+  // the room, they never overwrite the score the player is building.
+  useEffect(() => {
+    if (seededRef.current || !live || live.pending) return;
+    seededRef.current = true;
+    if (live.secondsLeft > 0) setSecondsLeft(Math.min(ROUND_SECONDS, live.secondsLeft));
+    setUserScore(live.userScore);
+    setOpponentScore(live.opponentScore);
+  }, [live]);
+
+  // Poll every 2 s only while the room is active: a waiting, finished or demo
+  // room stops the interval instead of hammering the API.
+  useEffect(() => {
+    const next = Boolean(live) && live?.status !== 'finished';
+    setShouldPoll((prev) => (prev === next ? prev : next));
+  }, [live]);
 
   /** Locks the round, scores it and moves on to the result screen. `null` = time ran out. */
   const resolveRound = useCallback(
@@ -150,7 +223,7 @@ export const LiveDuelScreen: React.FC = () => {
       if (resolvedRef.current) return;
       resolvedRef.current = true;
 
-      const correct = choice !== null && choice === CORRECT_ANSWER;
+      const correct = choice !== null && choice === correctAnswer;
       const finalScore = userScore + (correct ? 1 : 0);
 
       setSelectedAns(choice);
@@ -158,15 +231,50 @@ export const LiveDuelScreen: React.FC = () => {
       setUserScore(finalScore);
       setResults((prev) => {
         const next = [...prev];
-        next[CURRENT_INDEX] = correct ? 'correct' : 'wrong';
+        while (next.length < totalQuestions) next.push(null);
+        next[currentIndex] = correct ? 'correct' : 'wrong';
         return next;
       });
+
+      // Report the finished room. challengeApi queues the score when the route is
+      // still unpublished or the phone is offline, so navigation never blocks.
+      if (!isDemo) {
+        const payload: ChallengeResultPayload = {
+          roomId: roomId && /^\d+$/.test(roomId) ? Number(roomId) : null,
+          inviteCode,
+          mode,
+          userScore: finalScore,
+          opponentScore,
+          questionsCount: totalQuestions,
+          durationSeconds:
+            currentIndex * ROUND_SECONDS + (ROUND_SECONDS - Math.max(0, secondsLeft)),
+          finishedAt: new Date().toISOString(),
+        };
+        void submitChallengeResult(payload).then((synced) => {
+          if (!synced) {
+            showInfo('Duel result saved on this device - it will sync when the API is ready.');
+          }
+        });
+      }
 
       navTimeoutRef.current = setTimeout(() => {
         navigation.navigate('ExamResult', { score: finalScore, passed: finalScore > opponentScore });
       }, RESULT_DELAY_MS);
     },
-    [userScore, opponentScore, navigation],
+    [
+      correctAnswer,
+      currentIndex,
+      inviteCode,
+      isDemo,
+      mode,
+      navigation,
+      opponentScore,
+      roomId,
+      secondsLeft,
+      showInfo,
+      totalQuestions,
+      userScore,
+    ],
   );
 
   // Countdown: one tick per second, paused once the round is resolved.
@@ -190,22 +298,31 @@ export const LiveDuelScreen: React.FC = () => {
   const choiceState = useCallback(
     (c: Choice): ChoiceState => {
       if (!resolved) return 'idle';
-      if (c === CORRECT_ANSWER) return 'correct';
+      if (c === correctAnswer) return 'correct';
       if (c === selectedAns) return 'wrong';
       return 'idle';
     },
-    [resolved, selectedAns],
+    [resolved, selectedAns, correctAnswer],
   );
+
+  const segmentResults = useMemo<RoundResult[]>(() => {
+    if (!live) return results;
+    return Array.from({ length: totalQuestions }, (_, i) => {
+      if (resolved && i === currentIndex) return results[i] ?? null;
+      const round = live.results[i];
+      return round === 'correct' ? 'correct' : round === 'wrong' ? 'wrong' : null;
+    });
+  }, [live, results, totalQuestions, resolved, currentIndex]);
 
   const segmentColors = useMemo(
     () =>
-      results.map((r, i) => {
-        if (i === CURRENT_INDEX && !resolved) return colors.primary;
+      segmentResults.map((r, i) => {
+        if (i === currentIndex && !resolved) return colors.primary;
         if (r === 'correct') return colors.success;
         if (r === 'wrong') return colors.error;
         return colors.indicatorInactive;
       }),
-    [results, resolved, colors],
+    [segmentResults, resolved, colors, currentIndex],
   );
 
   return (
@@ -216,7 +333,7 @@ export const LiveDuelScreen: React.FC = () => {
       <View style={styles.topScoreHeader}>
         <View style={styles.scoreSideLeft}>
           <View style={[styles.playerAvatar, { backgroundColor: colors.primaryLight }]}>
-            <Text style={[styles.avatarText, { color: colors.primary }]}>{USER_INITIALS}</Text>
+            <Text style={[styles.avatarText, { color: colors.primary }]}>{userInitials}</Text>
           </View>
           <View>
             <Text style={[styles.playerNameText, { color: colors.textPrimary }]}>You</Text>
@@ -226,7 +343,7 @@ export const LiveDuelScreen: React.FC = () => {
 
         <View style={styles.centerTimerBox}>
           <Text style={[styles.qIndexText, { color: colors.textMuted }]}>
-            Q {CURRENT_INDEX + 1} / {TOTAL_QUESTIONS}
+            Q {currentIndex + 1} / {totalQuestions}
           </Text>
           <TimerRing
             secondsLeft={secondsLeft}
@@ -239,11 +356,13 @@ export const LiveDuelScreen: React.FC = () => {
 
         <View style={styles.scoreSideRight}>
           <View style={styles.opponentTextCol}>
-            <Text style={[styles.playerNameText, { color: colors.textPrimary }]}>{duel.opponentName}</Text>
+            <Text style={[styles.playerNameText, { color: colors.textPrimary }]} numberOfLines={1}>
+              {opponentName}
+            </Text>
             <Text style={[styles.scoreValue, { color: colors.error }]}>{opponentScore}</Text>
           </View>
           <View style={[styles.playerAvatar, { backgroundColor: colors.errorLight }]}>
-            <Text style={[styles.avatarText, { color: colors.error }]}>{duel.opponentInitials}</Text>
+            <Text style={[styles.avatarText, { color: colors.error }]}>{opponentInitials}</Text>
           </View>
         </View>
       </View>
@@ -253,7 +372,7 @@ export const LiveDuelScreen: React.FC = () => {
         style={styles.progressBarRow}
         accessible
         accessibilityRole="progressbar"
-        accessibilityLabel={`Question ${CURRENT_INDEX + 1} of ${TOTAL_QUESTIONS}`}
+        accessibilityLabel={`Question ${currentIndex + 1} of ${totalQuestions}`}
       >
         {segmentColors.map((bg, i) => (
           <View key={i} style={[styles.barSegment, { backgroundColor: bg }]} />
@@ -261,32 +380,52 @@ export const LiveDuelScreen: React.FC = () => {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Road sign (No entry) */}
-        <View style={[styles.signCard, { backgroundColor: colors.cardHighlight }]}>
-          <View style={styles.noEntrySign}>
-            <View style={styles.whiteDash} />
+        <DemoBadge visible={isDemo} style={styles.demoBadge} />
+
+        {error && !isDemo ? (
+          <View style={[styles.errorBar, { backgroundColor: colors.errorLight, borderColor: colors.error }]}>
+            <Ionicons name="cloud-offline-outline" size={15} color={colors.error} />
+            <Text style={[styles.errorText, { color: colors.error }]} numberOfLines={2}>
+              {error}
+            </Text>
+            <TouchableOpacity onPress={refresh} accessibilityRole="button" accessibilityLabel="Retry">
+              <Text style={[styles.errorRetry, { color: colors.error }]}>Retry</Text>
+            </TouchableOpacity>
           </View>
+        ) : null}
+
+        {/* Road sign, or the live question image when the API sends one */}
+        <View style={[styles.signCard, { backgroundColor: colors.cardHighlight }]}>
+          {questionImage ? (
+            <Image source={{ uri: questionImage }} style={styles.signImage} resizeMode="contain" />
+          ) : (
+            <View style={styles.noEntrySign}>
+              <View style={styles.whiteDash} />
+            </View>
+          )}
         </View>
 
-        <Text style={[styles.questionText, { color: colors.textPrimary }]}>{duel.question.textItalian}</Text>
+        <Text style={[styles.questionText, { color: colors.textPrimary }]}>{questionItalian}</Text>
 
-        <View style={[styles.transCard, { backgroundColor: colors.primaryLight }]}>
-          <Ionicons name="language" size={15} color={colors.primary} style={styles.transIcon} />
-          <Text style={[styles.transText, { color: colors.textPrimary }]}>{duel.question.translation}</Text>
-        </View>
+        {questionTranslation ? (
+          <View style={[styles.transCard, { backgroundColor: colors.primaryLight }]}>
+            <Ionicons name="language" size={15} color={colors.primary} style={styles.transIcon} />
+            <Text style={[styles.transText, { color: colors.textPrimary }]}>{questionTranslation}</Text>
+          </View>
+        ) : null}
 
         <View style={styles.choiceRow}>
           <ChoiceButton letter="V" label="VERO" state={choiceState('V')} disabled={resolved} onPress={resolveRound} />
           <ChoiceButton letter="F" label="FALSO" state={choiceState('F')} disabled={resolved} onPress={resolveRound} />
         </View>
 
-        {OPPONENT_ANSWERED && (
+        {opponentAnswered && (
           <View style={styles.opponentStatusRow}>
             <View style={[styles.miniBadge, { backgroundColor: colors.errorLight }]}>
-              <Text style={[styles.miniBadgeText, { color: colors.error }]}>{duel.opponentInitials}</Text>
+              <Text style={[styles.miniBadgeText, { color: colors.error }]}>{opponentInitials}</Text>
             </View>
             <Text style={[styles.opponentStatusText, { color: colors.textMuted }]}>
-              {duel.opponentName} has already answered
+              {opponentName} has already answered
             </Text>
           </View>
         )}
@@ -357,6 +496,19 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 32,
   },
+  demoBadge: { alignSelf: 'center', marginBottom: 10 },
+  errorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  errorText: { flex: 1, fontSize: 12, lineHeight: 16, includeFontPadding: false },
+  errorRetry: { fontSize: 12, fontWeight: '700', includeFontPadding: false },
   signCard: {
     height: 150,
     borderRadius: 22,
@@ -364,6 +516,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 14,
   },
+  signImage: { width: 124, height: 124, borderRadius: 12 },
   noEntrySign: {
     width: 96,
     height: 96,

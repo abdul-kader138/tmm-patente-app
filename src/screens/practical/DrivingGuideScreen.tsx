@@ -1,19 +1,26 @@
-import React, { useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
+  RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path, Circle } from 'react-native-svg';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as Speech from 'expo-speech';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
 import { Ionicons } from '@expo/vector-icons';
 import { mockDrivingGuideManeuver } from '../../api/mockData';
+import { DrivingGuideOverview, fetchDrivingGuide } from '../../api/practicalContentApi';
+import { useApiResource } from '../../hooks/useApiResource';
+import { DemoBadge } from '../../components/DemoBadge';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -27,15 +34,143 @@ const VIDEO_RED = '#C8201A';
 
 const DASH_COUNT = 6;
 
+/* -------------------------------------------------------------------------- */
+/* View model (live API record and design snapshot share one shape)           */
+/* -------------------------------------------------------------------------- */
+
+interface GuideStepView {
+  id: number;
+  text: string;
+  subtext: string | null;
+  done: boolean;
+}
+
+interface GuideView {
+  id: number;
+  title: string;
+  subtitle: string;
+  stepNumber: number;
+  totalSteps: number;
+  videoDuration: string;
+  videoUrl: string | null;
+  audioUrl: string | null;
+  narration: string | null;
+  videoId: number | null;
+  steps: GuideStepView[];
+}
+
+/** Design snapshot, shown while /practical/guides (or the videos fallback) is missing. */
+const DEMO_GUIDE: GuideView = {
+  id: 0,
+  title: mockDrivingGuideManeuver.title,
+  subtitle: mockDrivingGuideManeuver.subtitle,
+  stepNumber: mockDrivingGuideManeuver.stepNumber,
+  totalSteps: mockDrivingGuideManeuver.totalSteps,
+  videoDuration: mockDrivingGuideManeuver.videoDuration,
+  videoUrl: null,
+  audioUrl: null,
+  narration: null,
+  videoId: null,
+  steps: mockDrivingGuideManeuver.steps.map((step) => {
+    const raw = step as { id: number; text: string; subtext?: string; done?: boolean };
+    return { id: raw.id, text: raw.text, subtext: raw.subtext ?? null, done: Boolean(raw.done) };
+  }),
+};
+
 export const DrivingGuideScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
 
+  const { showInfo, showError } = useToast();
+
+  const loadGuide = useCallback(() => fetchDrivingGuide(), []);
+  const {
+    data,
+    loading,
+    refreshing,
+    refresh,
+    isDemo: apiIsDemo,
+    error,
+  } = useApiResource<DrivingGuideOverview>(loadGuide);
+
+  const isDemo = apiIsDemo || Boolean(data?.pending);
+  const guides = data?.guides ?? [];
+
+  const [activeGuideId, setActiveGuideId] = useState<number | null>(null);
+  const liveGuide = guides.find((item) => item.id === activeGuideId) ?? guides[0] ?? null;
+  const guide: GuideView = isDemo || !liveGuide ? DEMO_GUIDE : liveGuide;
+
   const [bookmarked, setBookmarked] = useState(false);
   const [activeStepId, setActiveStepId] = useState(3);
+  const [speaking, setSpeaking] = useState(false);
 
-  const data = mockDrivingGuideManeuver;
+  // Follow the loaded guide: keep the current step if it still exists, else the first one left.
+  useEffect(() => {
+    setActiveStepId((current) => {
+      if (guide.steps.some((step) => step.id === current)) return current;
+      const pending = guide.steps.find((step) => !step.done) ?? guide.steps[0];
+      return pending ? pending.id : 0;
+    });
+  }, [guide]);
+
+  useEffect(() => {
+    setBookmarked(false);
+  }, [guide.id]);
+
+  /* ---- audio playback (expo-speech, same engine as the quiz screens) ---- */
+  useEffect(
+    () => () => {
+      void Speech.stop();
+    },
+    [],
+  );
+
+  const stopAudio = useCallback(() => {
+    void Speech.stop();
+    setSpeaking(false);
+  }, []);
+
+  const activeStep = guide.steps.find((step) => step.id === activeStepId) ?? null;
+
+  const handlePlayAudio = useCallback(() => {
+    if (speaking) {
+      stopAudio();
+      return;
+    }
+
+    const stepLine = activeStep ? activeStep.text : '';
+    const source = guide.narration || [guide.title, stepLine].filter(Boolean).join('. ');
+    if (!source) {
+      showInfo('Audio for this guide is coming soon.');
+      return;
+    }
+
+    setSpeaking(true);
+    try {
+      Speech.speak(source, {
+        language: guide.narration ? 'bn-BD' : 'it-IT',
+        rate: 0.95,
+        onDone: () => setSpeaking(false),
+        onStopped: () => setSpeaking(false),
+        onError: () => {
+          setSpeaking(false);
+          showError('Text-to-speech is not available on this device.');
+        },
+      });
+    } catch {
+      setSpeaking(false);
+      showError('Text-to-speech is not available on this device.');
+    }
+  }, [activeStep, guide.narration, guide.title, showError, showInfo, speaking, stopAudio]);
+
+  const handlePlayVideo = useCallback(() => {
+    if (guide.videoId !== null) {
+      navigation.navigate('LessonPlayer', { lessonId: guide.videoId, title: guide.title });
+      return;
+    }
+    showInfo('Video for this guide is coming soon.');
+  }, [guide.title, guide.videoId, navigation, showInfo]);
 
   const handleBack = useCallback(() => {
     if (navigation.canGoBack()) {
@@ -63,10 +198,10 @@ export const DrivingGuideScreen: React.FC = () => {
 
         <View style={styles.headerCenter}>
           <Text style={[styles.title, { color: colors.textPrimary }]} numberOfLines={1}>
-            {data.title}
+            {guide.title}
           </Text>
           <Text style={[styles.subtitle, { color: colors.textMuted }]} numberOfLines={1}>
-            {data.subtitle}
+            {guide.subtitle}
           </Text>
         </View>
 
@@ -87,7 +222,72 @@ export const DrivingGuideScreen: React.FC = () => {
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={refresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
       >
+        <DemoBadge visible={isDemo} />
+
+        {error && !isDemo ? (
+          <View
+            style={[styles.errorBar, { backgroundColor: colors.errorLight, borderColor: colors.border }]}
+          >
+            <Ionicons name="cloud-offline-outline" size={16} color={colors.error} />
+            <Text style={[styles.errorText, { color: colors.textPrimary }]} numberOfLines={3}>
+              {error}
+            </Text>
+            <TouchableOpacity onPress={refresh} accessibilityRole="button" accessibilityLabel="Retry">
+              <Text style={[styles.errorRetry, { color: colors.primary }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {!isDemo && guides.length > 1 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.guideChips}
+          >
+            {guides.map((item) => {
+              const active = item.id === guide.id;
+              return (
+                <TouchableOpacity
+                  key={item.id}
+                  style={[
+                    styles.guideChip,
+                    { backgroundColor: active ? colors.primary : colors.chipBackground },
+                  ]}
+                  onPress={() => {
+                    stopAudio();
+                    setActiveGuideId(item.id);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={item.title}
+                >
+                  <Text
+                    style={[styles.guideChipText, { color: active ? '#FFFFFF' : colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {item.title}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
+        {!isDemo && loading && !liveGuide ? (
+          <View style={styles.loaderRow}>
+            <ActivityIndicator color={colors.primary} />
+          </View>
+        ) : null}
+
         {/* Overhead Manoeuvre Visual Card */}
         <View style={styles.diagramCard}>
           {/* Road markings */}
@@ -125,26 +325,30 @@ export const DrivingGuideScreen: React.FC = () => {
         <View style={styles.pillsRow}>
           <View style={[styles.metaPill, { backgroundColor: colors.chipBackground }]}>
             <Text style={[styles.metaPillText, { color: colors.textPrimary }]}>
-              Manoeuvre {data.stepNumber} of {data.totalSteps}
+              Manoeuvre {guide.stepNumber} of {guide.totalSteps}
             </Text>
           </View>
 
           <View style={styles.mediaPills}>
             <TouchableOpacity
               style={[styles.videoPill, { backgroundColor: colors.errorLight }]}
+              onPress={handlePlayVideo}
               accessibilityRole="button"
               accessibilityLabel="Play video"
             >
               <View style={styles.videoTriangle} />
-              <Text style={[styles.mediaPillText, { color: VIDEO_RED }]}>Video 2:10</Text>
+              <Text style={[styles.mediaPillText, { color: VIDEO_RED }]}>
+                Video {guide.videoDuration}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[styles.audioPill, { backgroundColor: colors.primaryLight }]}
+              onPress={handlePlayAudio}
               accessibilityRole="button"
-              accessibilityLabel="Play Bangla audio"
+              accessibilityLabel={speaking ? 'Stop Bangla audio' : 'Play Bangla audio'}
             >
-              <Ionicons name="headset" size={13} color={colors.primary} />
+              <Ionicons name={speaking ? 'stop' : 'headset'} size={13} color={colors.primary} />
               <Text style={[styles.mediaPillText, { color: colors.primary }]}>Bangla audio</Text>
             </TouchableOpacity>
           </View>
@@ -152,7 +356,7 @@ export const DrivingGuideScreen: React.FC = () => {
 
         {/* Step-by-Step Checklist */}
         <View style={styles.stepsList}>
-          {data.steps.map((step) => {
+          {guide.steps.map((step) => {
             const isActive = step.id === activeStepId;
             const isDone = step.done;
 
@@ -221,6 +425,12 @@ export const DrivingGuideScreen: React.FC = () => {
             );
           })}
         </View>
+
+        {!isDemo && !loading && guide.steps.length === 0 ? (
+          <Text style={[styles.emptyNote, { color: colors.textMuted }]}>
+            The step-by-step checklist for this manoeuvre is not published yet.
+          </Text>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -417,5 +627,52 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
     marginTop: 2,
+  },
+
+  /* Live-data extras (guide switcher, fallback banner, empty checklist) */
+  guideChips: {
+    gap: 8,
+    paddingRight: 4,
+  },
+  guideChip: {
+    height: 28,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    maxWidth: 190,
+  },
+  guideChipText: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '700',
+  },
+  errorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  errorRetry: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  loaderRow: {
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  emptyNote: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    textAlign: 'center',
+    paddingVertical: 8,
   },
 });

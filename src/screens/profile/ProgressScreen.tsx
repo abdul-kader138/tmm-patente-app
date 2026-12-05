@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   ScrollView,
   BackHandler,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -14,8 +15,57 @@ import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
 import { Ionicons } from '@expo/vector-icons';
 import { mockBadges } from '../../api/mockData';
+import { fetchProgressOverview, ProgressOverview } from '../../api/progressApi';
+import { useApiResource } from '../../hooks/useApiResource';
+import { DemoBadge } from '../../components/DemoBadge';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
+
+interface ChartBar {
+  day: string;
+  height: number;
+  active: boolean;
+}
+
+/* Design snapshot — shown whenever the API has no data for a block yet. */
+const DEMO_CHART: ChartBar[] = [
+  { day: 'M', height: 40, active: false },
+  { day: 'T', height: 65, active: false },
+  { day: 'W', height: 35, active: false },
+  { day: 'T', height: 75, active: false },
+  { day: 'F', height: 95, active: true },
+  { day: 'S', height: 80, active: false },
+  { day: 'S', height: 30, active: false },
+];
+
+const DEMO_TOPICS = [
+  { name: 'Overtaking', percent: 54, color: '#EF4444' },
+  { name: 'Right of way', percent: 63, color: '#F97316' },
+  { name: 'Speed & distances', percent: 71, color: '#F59E0B' },
+  { name: 'Danger signs', percent: 96, color: '#10B981' },
+];
+
+const TOPIC_COLORS = DEMO_TOPICS.map((topic) => topic.color);
+const MAX_TOPIC_ROWS = DEMO_TOPICS.length;
+
+const DEMO_READINESS = 78;
+const DEMO_QUESTIONS = 389;
+const DEMO_DAILY_AVERAGE = 56;
+const DEMO_TOPIC_COUNT = 25;
+const DEMO_BADGES_TOTAL = 24;
+
+const BADGE_ICONS: Record<string, string> = {
+  fire: 'flame',
+  'alert-triangle': 'warning',
+  award: 'trophy',
+  lock: 'lock-closed',
+  flame: 'flame',
+  warning: 'warning',
+  trophy: 'trophy',
+  'lock-closed': 'lock-closed',
+};
+
+const iconFor = (icon: string) => BADGE_ICONS[icon] ?? 'ribbon';
 
 export const ProgressScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
@@ -23,22 +73,54 @@ export const ProgressScreen: React.FC = () => {
 
   const [period, setPeriod] = useState<'Week' | 'Month'>('Week');
 
-  const weeklyData = [
-    { day: 'M', height: 40, active: false },
-    { day: 'T', height: 65, active: false },
-    { day: 'W', height: 35, active: false },
-    { day: 'T', height: 75, active: false },
-    { day: 'F', height: 95, active: true },
-    { day: 'S', height: 80, active: false },
-    { day: 'S', height: 30, active: false },
-  ];
+  const loadOverview = useCallback(
+    () => fetchProgressOverview(period === 'Month' ? 'month' : 'week'),
+    [period],
+  );
 
-  const topics = [
-    { name: 'Overtaking', percent: 54, color: '#EF4444' },
-    { name: 'Right of way', percent: 63, color: '#F97316' },
-    { name: 'Speed & distances', percent: 71, color: '#F59E0B' },
-    { name: 'Danger signs', percent: 96, color: '#10B981' },
-  ];
+  const {
+    data,
+    refreshing,
+    refresh,
+    isDemo: apiIsDemo,
+  } = useApiResource<ProgressOverview>(loadOverview);
+
+  // Design snapshot on screen: either the request is missing on the backend or no block loaded.
+  const isDemo = apiIsDemo || Boolean(data?.pending);
+
+  const periodLabel = period === 'Month' ? 'This month' : 'This week';
+
+  const chartBars = useMemo<ChartBar[]>(() => {
+    const activity = data?.activity;
+    if (!activity || activity.length === 0) return DEMO_CHART;
+
+    const peak = Math.max(...activity.map((entry) => entry.count), 1);
+    return activity.map((entry) => ({
+      day: entry.label,
+      height: Math.max(18, Math.round((entry.count / peak) * 95)),
+      active: entry.count > 0 && entry.count === peak,
+    }));
+  }, [data]);
+
+  const readinessPercent = data?.readinessPercent ?? DEMO_READINESS;
+  const questionsTotal = data?.questionsTotal ?? DEMO_QUESTIONS;
+  const dailyAverage = data?.dailyAverage ?? DEMO_DAILY_AVERAGE;
+  const topicCount = data?.topicCount ?? DEMO_TOPIC_COUNT;
+
+  const topics = useMemo(
+    () =>
+      data?.topics && data.topics.length > 0
+        ? data.topics.slice(0, MAX_TOPIC_ROWS).map((topic, index) => ({
+            ...topic,
+            color: TOPIC_COLORS[index % TOPIC_COLORS.length],
+          }))
+        : DEMO_TOPICS,
+    [data],
+  );
+
+  const badges = data?.badges && data.badges.length > 0 ? data.badges : mockBadges;
+  const badgesEarned = data?.badgesEarned ?? badges.filter((badge) => badge.unlocked).length;
+  const badgesTotal = data?.badgesTotal ?? DEMO_BADGES_TOTAL;
 
   const handleBack = () => {
     if (navigation.canGoBack()) {
@@ -74,20 +156,30 @@ export const ProgressScreen: React.FC = () => {
           <Text style={[styles.title, { color: colors.textPrimary }]}>Progress</Text>
         </View>
         <View style={[styles.readinessPill, { backgroundColor: colors.primaryLight }]}>
-          <Text style={[styles.readinessText, { color: colors.primary }]}>Readiness 78%</Text>
+          <Text style={[styles.readinessText, { color: colors.primary }]}>
+            Readiness {readinessPercent}%
+          </Text>
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />
+        }
+      >
+        <DemoBadge visible={isDemo} />
+
         {/* Weekly Questions Bar Chart Card */}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.cardHeaderRow}>
             <View>
               <Text style={[styles.bigStatNumber, { color: colors.textPrimary }]}>
-                389 questions
+                {questionsTotal.toLocaleString('en-US')} questions
               </Text>
               <Text style={[styles.cardSubText, { color: colors.textMuted }]}>
-                This week · avg 56 a day
+                {periodLabel} · avg {dailyAverage} a day
               </Text>
             </View>
 
@@ -109,7 +201,7 @@ export const ProgressScreen: React.FC = () => {
 
           {/* Bar Chart Bars */}
           <View style={styles.chartArea}>
-            {weeklyData.map((d, index) => (
+            {chartBars.map((d, index) => (
               <View key={index} style={styles.barCol}>
                 <View
                   style={[
@@ -140,7 +232,9 @@ export const ProgressScreen: React.FC = () => {
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.cardHeaderRow}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>Topic mastery</Text>
-            <Text style={[styles.linkSubtext, { color: colors.primary }]}>25 topics</Text>
+            <Text style={[styles.linkSubtext, { color: colors.primary }]}>
+              {topicCount} topics
+            </Text>
           </View>
 
           <View style={styles.topicsProgressList}>
@@ -189,11 +283,13 @@ export const ProgressScreen: React.FC = () => {
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.cardHeaderRow}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>Badges</Text>
-            <Text style={[styles.cardSubText, { color: colors.textMuted }]}>3 of 24 earned</Text>
+            <Text style={[styles.cardSubText, { color: colors.textMuted }]}>
+              {badgesEarned} of {badgesTotal} earned
+            </Text>
           </View>
 
           <View style={styles.badgesRow}>
-            {mockBadges.map((badge) => (
+            {badges.map((badge) => (
               <View key={badge.id} style={styles.badgeItem}>
                 <View
                   style={[
@@ -204,7 +300,7 @@ export const ProgressScreen: React.FC = () => {
                   ]}
                 >
                   <Ionicons
-                    name={badge.icon as any}
+                    name={iconFor(badge.icon) as any}
                     size={24}
                     color={badge.unlocked ? colors.primary : colors.textMuted}
                   />

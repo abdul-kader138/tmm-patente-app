@@ -50,7 +50,7 @@ function normalizeAnswer(val: unknown): VeroFalso {
   return 'F';
 }
 
-function normalizeQuestion(q: any, idx: number, preferredLang = 'en', fallbackTopicId = 1): ApiQuizQuestion {
+export function normalizeQuestion(q: any, idx: number, preferredLang = 'en', fallbackTopicId = 1): ApiQuizQuestion {
   const translations: any[] = Array.isArray(q?.translations) ? q.translations : [];
   const findLang = (code: string) =>
     translations.find((t) => t?.lang_code === code)?.body;

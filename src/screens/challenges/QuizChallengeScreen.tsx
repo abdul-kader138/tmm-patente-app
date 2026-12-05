@@ -1,9 +1,9 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
-  Alert,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -19,11 +19,25 @@ import * as Clipboard from 'expo-clipboard';
 import QRCode from 'react-native-qrcode-svg';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
+import { useApiResource } from '../../hooks/useApiResource';
+import { DemoBadge } from '../../components/DemoBadge';
 import { mockDuelData } from '../../api/mockData';
+import { ApiError, isMissingEndpointError } from '../../api/client';
+import {
+  ChallengeDuel,
+  ChallengeInvite,
+  ChallengeLobby,
+  ChallengeMode,
+  createChallengeInvite,
+  fetchChallengeLobby,
+  formatDuelDate,
+  normalizeOutcome,
+  submitChallengeResult,
+} from '../../api/challengeApi';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
-type Duel = (typeof mockDuelData.recentDuels)[number];
 
 /* -------------------------------------------------------------------------- */
 /* Data                                                                       */
@@ -131,19 +145,20 @@ const ActionCard = memo(({ c, icon, tone, title, subtitle, onPress }: ActionCard
   </TouchableOpacity>
 ));
 
-const DuelRow = memo(({ duel, c }: { duel: Duel; c: Palette }) => {
+const DuelRow = memo(({ duel, c }: { duel: ChallengeDuel; c: Palette }) => {
   const badge =
-    duel.result === 'Won'
+    duel.outcome === 'Won'
       ? { bg: c.wonBg, fg: c.wonText }
-      : duel.result === 'Lost'
+      : duel.outcome === 'Lost'
         ? { bg: c.lostBg, fg: c.lostText }
         : { bg: c.drawBg, fg: c.drawText };
+  const playedOn = formatDuelDate(duel.playedAt);
 
   return (
     <View
       style={styles.duelRow}
       accessible
-      accessibilityLabel={`${duel.result} against ${duel.opponent}, ${duel.userScore} to ${duel.opponentScore}`}
+      accessibilityLabel={`${duel.outcome} against ${duel.opponent}, ${duel.userScore} to ${duel.opponentScore}, ${playedOn || 'recent'}`}
     >
       <View style={[styles.initialsBox, { backgroundColor: c.initialsBg }]}>
         <Text style={[styles.initialsText, { color: c.initialsText }]}>{duel.opponentInitials}</Text>
@@ -160,7 +175,7 @@ const DuelRow = memo(({ duel, c }: { duel: Duel; c: Palette }) => {
       </Text>
 
       <View style={[styles.resultBadge, { backgroundColor: badge.bg }]}>
-        <Text style={[styles.resultText, { color: badge.fg }]}>{duel.result}</Text>
+        <Text style={[styles.resultText, { color: badge.fg }]}>{duel.outcome}</Text>
       </View>
     </View>
   );
@@ -207,12 +222,44 @@ const QrModal = memo(({ visible, code, onClose, c }: QrModalProps) => (
 
 export const QuizChallengeScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
+  const { showError, showInfo, showSuccess } = useToast();
   const { isDark } = useTheme();
   const c = getPalette(isDark);
 
+  const loadLobby = useCallback(() => fetchChallengeLobby(), []);
+  const {
+    data,
+    refreshing,
+    refresh,
+    error,
+    isDemo: apiIsDemo,
+  } = useApiResource<ChallengeLobby>(loadLobby);
+
   const [copied, setCopied] = useState(false);
   const [qrVisible, setQrVisible] = useState(false);
+  const [startingMode, setStartingMode] = useState<ChallengeMode | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconciledRef = useRef<string | null>(null);
+
+  const isDemo = apiIsDemo || Boolean(data?.pending);
+
+  // Live payload wins; the design snapshot stays visible behind <DemoBadge />
+  // while the duel endpoints are unpublished.
+  const playerCode = data?.playerCode || mockDuelData.playerCode;
+  const liveQuiz = data?.liveQuiz ?? LIVE_QUIZ;
+  const invites: ChallengeInvite[] = data && !isDemo ? data.invites : [];
+  const duels: ChallengeDuel[] =
+    data && !isDemo
+      ? data.duels
+      : mockDuelData.recentDuels.map((duel) => ({
+          id: duel.id,
+          opponent: duel.opponent,
+          opponentInitials: duel.opponentInitials,
+          userScore: duel.userScore,
+          opponentScore: duel.opponentScore,
+          outcome: normalizeOutcome(duel.result, duel.userScore, duel.opponentScore),
+          playedAt: null,
+        }));
 
   useEffect(
     () => () => {
@@ -221,29 +268,81 @@ export const QuizChallengeScreen: React.FC = () => {
     [],
   );
 
+  // The lobby can hand back a finished room whose score the backend has not
+  // accepted yet; post it once, then refresh so it appears under RECENT DUELS.
+  useEffect(() => {
+    const pending = data?.pendingResult;
+    if (!pending || isDemo) return;
+    const key = (pending.roomId ?? pending.inviteCode ?? 'room') + '|' + pending.finishedAt;
+    if (reconciledRef.current === key) return;
+    reconciledRef.current = key;
+
+    void submitChallengeResult(pending).then((synced) => {
+      if (synced) {
+        showSuccess('Duel result saved.');
+        refresh();
+      }
+    });
+  }, [data?.pendingResult, isDemo, refresh, showSuccess]);
+
   const handleCopyCode = useCallback(async () => {
     try {
-      await Clipboard.setStringAsync(mockDuelData.playerCode);
+      await Clipboard.setStringAsync(playerCode);
       setCopied(true);
       AccessibilityInfo.announceForAccessibility('Player code copied');
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopied(false), COPIED_RESET_MS);
     } catch {
-      Alert.alert('Could not copy', 'Please try again.');
+      showError('Could not copy player code. Please try again.');
     }
-  }, []);
+  }, [playerCode, showError]);
 
   const handleLivePress = useCallback(() => {
-    // TODO: navigate to the live quiz lobby once the route exists.
-    Alert.alert('Live quiz', `The live quiz starts at ${LIVE_QUIZ.startsAt}. You can join from here when it begins.`);
-  }, []);
+    showInfo(`Live quiz starts at ${liveQuiz.startsAt}. Join from here when it begins.`);
+  }, [liveQuiz.startsAt, showInfo]);
 
   const handleLeaderboard = useCallback(() => {
-    // TODO: navigate to the leaderboard.
-    Alert.alert('Leaderboard', 'The leaderboard is coming soon.');
-  }, []);
+    showInfo('Leaderboard is coming soon.');
+  }, [showInfo]);
 
-  const duels = mockDuelData.recentDuels;
+  // The batch card keeps its E-Class destination; the room is registered in the
+  // background so the weekly ranking can pick it up once the API is live.
+  const openBatchChallenge = useCallback(() => {
+    navigation.navigate('MainTabs', { screen: 'EClass' });
+    setStartingMode('batch');
+    createChallengeInvite('batch')
+      .catch(() => undefined)
+      .finally(() => setStartingMode(null));
+  }, [navigation]);
+
+  // Opens (or joins) a challenge room; the duel itself is played in LiveDuel.
+  const handleChallenge = useCallback(
+    async (mode: ChallengeMode) => {
+      if (startingMode) return;
+      setStartingMode(mode);
+      try {
+        const invite = await createChallengeInvite(mode);
+        showInfo(invite.code ? `Room ${invite.code} is ready.` : 'Challenge room is ready.');
+        navigation.navigate('LiveDuel', {
+          roomId: invite.roomId !== null ? String(invite.roomId) : invite.id,
+          inviteCode: invite.code || undefined,
+          mode,
+        });
+      } catch (err) {
+        // Policy (b): while the duel endpoints are unpublished the demo room
+        // must stay reachable, so the action still opens LiveDuel.
+        if (isMissingEndpointError(err)) {
+          showInfo('Online challenges are coming soon - opening the demo room.');
+          navigation.navigate('LiveDuel');
+          return;
+        }
+        showError(err instanceof ApiError ? err.message : 'Could not open a challenge room.');
+      } finally {
+        setStartingMode(null);
+      }
+    },
+    [navigation, showError, showInfo, startingMode],
+  );
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: c.screenBg }]}>
@@ -275,12 +374,32 @@ export const QuizChallengeScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={c.subtitle} />
+        }
+      >
+        <DemoBadge visible={isDemo} style={styles.demoBadge} />
+
+        {error && !isDemo ? (
+          <View style={[styles.errorBar, { backgroundColor: c.lostBg, borderColor: c.cardBorder }]}>
+            <Ionicons name="cloud-offline-outline" size={16} color={c.lostText} />
+            <Text style={[styles.errorText, { color: c.lostText }]} numberOfLines={3}>
+              {error}
+            </Text>
+            <TouchableOpacity onPress={refresh} accessibilityRole="button" accessibilityLabel="Retry">
+              <Text style={[styles.errorRetry, { color: c.lostText }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {/* Live quiz banner */}
         <Pressable
           onPress={handleLivePress}
           accessibilityRole="button"
-          accessibilityLabel={`Live quiz at ${LIVE_QUIZ.startsAt}, ${LIVE_QUIZ.learners} learners joined`}
+          accessibilityLabel={`Live quiz at ${liveQuiz.startsAt}, ${liveQuiz.learners} learners joined`}
         >
           <LinearGradient
             colors={[c.bannerFrom, c.bannerTo]}
@@ -292,17 +411,17 @@ export const QuizChallengeScreen: React.FC = () => {
 
             <View style={[styles.livePill, { backgroundColor: c.liveBg }]}>
               <View style={styles.liveDot} />
-              <Text style={styles.liveText}>LIVE QUIZ · {LIVE_QUIZ.startsAt}</Text>
+              <Text style={styles.liveText}>LIVE QUIZ · {liveQuiz.startsAt}</Text>
             </View>
 
             <View style={[styles.playBtn, { backgroundColor: c.playBg }]}>
               <Ionicons name="play" size={14} color="#111827" style={styles.playIcon} />
             </View>
 
-            <Text style={styles.learners}>{LIVE_QUIZ.learners} learners joined</Text>
+            <Text style={styles.learners}>{liveQuiz.learners} learners joined</Text>
 
             <View style={[styles.signRing, { borderColor: c.ringRed }]}>
-              <Text style={[styles.signRingText, { color: c.ringText }]}>{LIVE_QUIZ.badge}</Text>
+              <Text style={[styles.signRingText, { color: c.ringText }]}>{liveQuiz.badge}</Text>
             </View>
           </LinearGradient>
         </Pressable>
@@ -311,8 +430,8 @@ export const QuizChallengeScreen: React.FC = () => {
         <View style={[styles.codeCard, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
           <View>
             <Text style={[styles.codeLabel, { color: c.codeLabel }]}>Your player code</Text>
-            <Text style={[styles.codeValue, { color: c.codeValue }]} accessibilityLabel={`Player code ${mockDuelData.playerCode.split('').join(' ')}`}>
-              {mockDuelData.playerCode}
+            <Text style={[styles.codeValue, { color: c.codeValue }]} accessibilityLabel={`Player code ${playerCode.split('').join(' ')}`}>
+              {playerCode}
             </Text>
           </View>
 
@@ -340,6 +459,51 @@ export const QuizChallengeScreen: React.FC = () => {
           </View>
         </View>
 
+        {/* Open rooms / invites from the backend */}
+        {invites.length > 0 ? (
+          <View style={styles.invitesList}>
+            {invites.map((invite) => (
+              <TouchableOpacity
+                key={invite.id}
+                style={[styles.inviteCard, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}
+                onPress={() =>
+                  navigation.navigate('LiveDuel', {
+                    roomId: invite.roomId !== null ? String(invite.roomId) : invite.id,
+                    inviteCode: invite.code || undefined,
+                    mode: invite.mode,
+                  })
+                }
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={`Open challenge room ${invite.code || invite.id}`}
+              >
+                <View style={[styles.inviteIcon, { backgroundColor: c.tone.blue.bg }]}>
+                  <Ionicons
+                    name={invite.status === 'active' ? 'radio' : 'hourglass-outline'}
+                    size={16}
+                    color={c.tone.blue.fg}
+                  />
+                </View>
+                <View style={styles.inviteInfo}>
+                  <Text style={[styles.inviteTitle, { color: c.opponent }]} numberOfLines={1}>
+                    {invite.opponent ? `vs ${invite.opponent}` : `Room ${invite.code || invite.id}`}
+                  </Text>
+                  <Text style={[styles.inviteMeta, { color: c.actionSub }]} numberOfLines={1}>
+                    {invite.status === 'active'
+                      ? 'Live now'
+                      : invite.status === 'finished'
+                        ? 'Finished'
+                        : 'Waiting for an opponent'}
+                    {' · '}
+                    {invite.questionsCount} questions
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={c.chevron} />
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
+
         {/* Challenge options */}
         <View style={styles.optionsList}>
           <ActionCard
@@ -347,16 +511,22 @@ export const QuizChallengeScreen: React.FC = () => {
             icon="people-outline"
             tone="blue"
             title="Challenge a friend"
-            subtitle="Send your code — 10 quizzes, 10 s each"
-            onPress={() => navigation.navigate('LiveDuel')}
+            subtitle={
+              startingMode === 'friend' ? 'Opening a room…' : 'Send your code — 10 quizzes, 10 s each'
+            }
+            onPress={() => handleChallenge('friend')}
           />
           <ActionCard
             c={c}
             icon="refresh"
             tone="purple"
             title="Random opponent"
-            subtitle="Matched with a learner at your level"
-            onPress={() => navigation.navigate('LiveDuel')}
+            subtitle={
+              startingMode === 'random'
+                ? 'Finding an opponent…'
+                : 'Matched with a learner at your level'
+            }
+            onPress={() => handleChallenge('random')}
           />
           <ActionCard
             c={c}
@@ -364,7 +534,7 @@ export const QuizChallengeScreen: React.FC = () => {
             tone="orange"
             title="Challenge your batch"
             subtitle="Weekly ranking with your class"
-            onPress={() => navigation.navigate('MainTabs', { screen: 'EClass' })}
+            onPress={openBatchChallenge}
           />
         </View>
 
@@ -382,7 +552,7 @@ export const QuizChallengeScreen: React.FC = () => {
         )}
       </ScrollView>
 
-      <QrModal visible={qrVisible} code={mockDuelData.playerCode} onClose={() => setQrVisible(false)} c={c} />
+      <QrModal visible={qrVisible} code={playerCode} onClose={() => setQrVisible(false)} c={c} />
     </SafeAreaView>
   );
 };
@@ -434,6 +604,41 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 100,
   },
+  demoBadge: { marginBottom: 10 },
+  errorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  errorText: { flex: 1, fontSize: 12, lineHeight: 16, includeFontPadding: false },
+  errorRetry: { fontSize: 12, fontWeight: '700', includeFontPadding: false },
+
+  // Open rooms / invites (only rendered when the backend sends some)
+  invitesList: { marginTop: 10, gap: 10 },
+  inviteCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  inviteIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inviteInfo: { flex: 1 },
+  inviteTitle: { fontSize: 14, lineHeight: 19, fontWeight: '700', includeFontPadding: false },
+  inviteMeta: { marginTop: 2, fontSize: 12, lineHeight: 16, includeFontPadding: false },
 
   // Live banner: 350 x 120, decorations are absolutely positioned like the design
   banner: {

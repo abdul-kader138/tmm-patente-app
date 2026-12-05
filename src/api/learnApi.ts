@@ -155,6 +155,14 @@ function resolveVideoUrl(v: any): string | null {
   return null;
 }
 
+/** Turns "/storage/x.jpg" (or a bare path) into a URL the <Image> component can load. */
+function absoluteImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed) || /^data:image\//i.test(trimmed)) return trimmed;
+  return BASE_API_URL + '/' + trimmed.replace(/^\/+/, '');
+}
+
 function resolveThumbnailUrl(v: any, videoUrl: string | null): string | null {
   const raw =
     v?.thumbnail_url ||
@@ -505,7 +513,7 @@ export async function fetchDictionaryTerms(preferredLang = 'en'): Promise<{
       trueCount,
       falseCount,
       thumbnailType,
-      imageUrl: w?.image_url || w?.image || null,
+      imageUrl: absoluteImageUrl(w?.image_url || w?.image),
       isAlwaysTrue,
       isAlwaysFalse,
     };

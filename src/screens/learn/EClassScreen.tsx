@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   ScrollView,
   BackHandler,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -13,6 +14,15 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  EClassOverview,
+  EClassSession,
+  dateKeyOf,
+  fetchEClassOverview,
+  timeFromIso,
+} from '../../api/eclassApi';
+import { useApiResource } from '../../hooks/useApiResource';
+import { DemoBadge } from '../../components/DemoBadge';
 
 /**
  * The hero card uses a diagonal red gradient. `expo-linear-gradient` gives the exact look
@@ -32,28 +42,78 @@ type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 /** The mockup has no back arrow. Flip to true if you need a visible one. */
 const SHOW_BACK_BUTTON = false;
 
-interface ScheduledClass {
-  id: number;
-  time: string;
+interface ClassRow {
+  id: string;
+  clock: string;
+  zone: string;
   title: string;
   instructor: string;
   language: string;
 }
 
-const SCHEDULE: ScheduledClass[] = [
-  { id: 1, time: '18:00 CET', title: 'Speed limits & stopping distance', instructor: 'Karim H.', language: 'Bangla' },
-  { id: 2, time: '20:30 CET', title: 'Mock exam together — 30 quizzes', instructor: 'Sara M.', language: 'Bangla' },
-  { id: 3, time: '21:30 CET', title: 'Domande difficili: sorpasso', instructor: 'Luca R.', language: 'Italiano' },
+interface DayChip {
+  key: string;
+  day: string;
+  date: string;
+  label: string;
+}
+
+/* Design snapshot — kept whenever the API has no classes for the week yet. */
+const DEMO_CLASSES: ClassRow[] = [
+  { id: 'demo-1', clock: '18:00', zone: 'CET', title: 'Speed limits & stopping distance', instructor: 'Karim H.', language: 'Bangla' },
+  { id: 'demo-2', clock: '20:30', zone: 'CET', title: 'Mock exam together — 30 quizzes', instructor: 'Sara M.', language: 'Bangla' },
+  { id: 'demo-3', clock: '21:30', zone: 'CET', title: 'Domande difficili: sorpasso', instructor: 'Luca R.', language: 'Italiano' },
 ];
 
-const DAYS = [
-  { day: 'Mon', date: '21' },
-  { day: 'Tue', date: '22' },
-  { day: 'Wed', date: '23' },
-  { day: 'Thu', date: '24' },
-  { day: 'Fri', date: '25' },
-  { day: 'Sat', date: '26' },
+const DEMO_DAYS: DayChip[] = [
+  { key: 'demo-mon', day: 'Mon', date: '21', label: 'Mon 21' },
+  { key: 'demo-tue', day: 'Tue', date: '22', label: 'Tue 22' },
+  { key: 'demo-wed', day: 'Wed', date: '23', label: 'Wed 23' },
+  { key: 'demo-thu', day: 'Thu', date: '24', label: 'Thu 24' },
+  { key: 'demo-fri', day: 'Fri', date: '25', label: 'Fri 25' },
+  { key: 'demo-sat', day: 'Sat', date: '26', label: 'Sat 26' },
 ];
+
+const DEMO_HERO = {
+  title: 'Give way & intersections — Q&A',
+  instructor: 'Sara M.',
+  language: 'Bangla + Italiano',
+  viewers: 128,
+};
+
+const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CHIP_COUNT = DEMO_DAYS.length;
+
+/** Six day chips starting today, shifted forward if the next class is further away. */
+function buildUpcomingDays(sessions: EClassSession[], count: number): DayChip[] {
+  const now = new Date();
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+
+  const firstKey = sessions
+    .map((session) => dateKeyOf(session.startsAt))
+    .filter((key): key is string => key !== null)
+    .sort()[0];
+
+  const firstMs = firstKey ? new Date(firstKey + 'T00:00:00').getTime() : null;
+  const anchorMs =
+    firstMs !== null && firstMs - todayMs > (count - 1) * DAY_MS ? firstMs : todayMs;
+
+  const chips: DayChip[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const date = new Date(anchorMs + index * DAY_MS);
+    const day = DAY_SHORT[date.getDay()];
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const dayOfMonth = String(date.getDate()).padStart(2, '0');
+    chips.push({
+      key: String(date.getFullYear()) + '-' + month + '-' + dayOfMonth,
+      day,
+      date: String(date.getDate()),
+      label: day + ' ' + String(date.getDate()),
+    });
+  }
+  return chips;
+}
 
 const SIGN_RED = '#DA2D20';
 const LIVE_RED = '#EF4136';
@@ -152,6 +212,76 @@ export const EClassScreen: React.FC = () => {
 
   const [selectedDay, setSelectedDay] = useState('Tue 22');
 
+  const loadOverview = useCallback(() => fetchEClassOverview(), []);
+  const {
+    data,
+    refreshing,
+    refresh,
+    isDemo: apiIsDemo,
+  } = useApiResource<EClassOverview>(loadOverview);
+
+  // Design snapshot on screen: either the batches request is missing or nothing is scheduled.
+  const isDemo = apiIsDemo || Boolean(data?.pending);
+
+  // Classes without a date cannot be placed on the calendar, so they keep the design snapshot.
+  const hasLiveSchedule = useMemo(
+    () => (data?.sessions ?? []).some((session) => dateKeyOf(session.startsAt) !== null),
+    [data],
+  );
+
+  const days = useMemo<DayChip[]>(() => {
+    if (!hasLiveSchedule) return DEMO_DAYS;
+    return buildUpcomingDays(data?.sessions ?? [], CHIP_COUNT);
+  }, [data, hasLiveSchedule]);
+
+  const sessionsByDay = useMemo(() => {
+    const map: Record<string, EClassSession[]> = {};
+    (data?.sessions ?? []).forEach((session) => {
+      const key = dateKeyOf(session.startsAt);
+      if (!key) return;
+      map[key] = map[key] ? map[key].concat(session) : [session];
+    });
+    return map;
+  }, [data]);
+
+  // When live data arrives, move the selection to the first day that has classes.
+  React.useEffect(() => {
+    if (!hasLiveSchedule) return;
+    if (days.some((item) => item.label === selectedDay)) return;
+
+    const preferred = days.find((item) => (sessionsByDay[item.key] ?? []).length > 0) ?? days[0];
+    if (preferred) setSelectedDay(preferred.label);
+  }, [days, hasLiveSchedule, selectedDay, sessionsByDay]);
+
+  const rows = useMemo<ClassRow[]>(() => {
+    if (!hasLiveSchedule) return DEMO_CLASSES;
+
+    const chip = days.find((item) => item.label === selectedDay) ?? days[0];
+    const list = chip ? sessionsByDay[chip.key] ?? [] : [];
+
+    return list.map((session) => {
+      const time = timeFromIso(session.startsAt);
+      return {
+        id: session.id,
+        clock: time.clock,
+        zone: time.zone,
+        title: session.title,
+        instructor: session.instructor || 'Teacher',
+        language: session.language || 'Italiano',
+      };
+    });
+  }, [days, hasLiveSchedule, selectedDay, sessionsByDay]);
+
+  const liveSession = data?.liveSession ?? null;
+  const heroTitle = liveSession?.title || DEMO_HERO.title;
+  const heroInstructor = liveSession ? liveSession.instructor || 'Teacher' : DEMO_HERO.instructor;
+  const heroLanguage = liveSession ? liveSession.language || 'Italiano' : DEMO_HERO.language;
+  const watchingText = liveSession
+    ? liveSession.viewers !== null
+      ? String(liveSession.viewers) + ' watching'
+      : 'Live now'
+    : String(DEMO_HERO.viewers) + ' watching';
+
   const handleBack = useCallback(() => {
     if (navigation.canGoBack()) {
       navigation.goBack();
@@ -193,7 +323,15 @@ export const EClassScreen: React.FC = () => {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />
+        }
+      >
+        <DemoBadge visible={isDemo} />
+
         {/* Live hero card */}
         <View style={[styles.liveCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.liveMedia}>
@@ -219,17 +357,17 @@ export const EClassScreen: React.FC = () => {
             </View>
 
             <View style={styles.watchingBox}>
-              <Text style={styles.watchingText}>128 watching</Text>
+              <Text style={styles.watchingText}>{watchingText}</Text>
             </View>
           </View>
 
           <View style={styles.liveBottomRow}>
             <View style={styles.liveInfo}>
               <Text style={[styles.liveTopicTitle, { color: colors.textPrimary }]} numberOfLines={1}>
-                Give way & intersections — Q&A
+                {heroTitle}
               </Text>
               <Text style={[styles.liveInstructor, { color: colors.textMuted }]}>
-                Sara M. · Bangla + Italiano
+                {heroInstructor} · {heroLanguage}
               </Text>
             </View>
 
@@ -246,13 +384,13 @@ export const EClassScreen: React.FC = () => {
 
         {/* Day selector */}
         <View style={styles.calendarRow}>
-          {DAYS.map((item) => {
-            const label = `${item.day} ${item.date}`;
+          {days.map((item) => {
+            const label = item.label;
             const isSelected = selectedDay === label;
 
             return (
               <TouchableOpacity
-                key={label}
+                key={item.key}
                 style={[
                   styles.dayCard,
                   {
@@ -284,8 +422,8 @@ export const EClassScreen: React.FC = () => {
 
         {/* Scheduled classes */}
         <View style={styles.scheduleList}>
-          {SCHEDULE.map((item) => {
-            const [clock, zone] = item.time.split(' ');
+          {rows.map((item) => {
+            const { clock, zone } = item;
             return (
               <View key={item.id} style={styles.scheduleRow}>
                 <View style={styles.timeCol}>
@@ -316,6 +454,12 @@ export const EClassScreen: React.FC = () => {
               </View>
             );
           })}
+
+          {hasLiveSchedule && rows.length === 0 && (
+            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+              No classes scheduled for this day.
+            </Text>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -461,6 +605,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  emptyText: { fontSize: 13, lineHeight: 18 },
   timeCol: { width: 58 },
   timeText: { fontSize: 15, lineHeight: 18, fontWeight: '700' },
   zoneText: { fontSize: 10, lineHeight: 12 },

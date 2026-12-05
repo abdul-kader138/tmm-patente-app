@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
-  Alert,
+  RefreshControl,
   Linking,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,10 +14,20 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
 import { YellowCarIllustration } from '../../components/illustrations/YellowCarIllustration';
 import { BookLessonModal } from './components/BookLessonModal';
 import { LessonDetailModal } from './components/LessonDetailModal';
 import { FoglioRosaModal } from './components/FoglioRosaModal';
+import { useApiResource } from '../../hooks/useApiResource';
+import { DemoBadge } from '../../components/DemoBadge';
+import {
+  bookPracticalLesson,
+  cancelPracticalLesson,
+  fetchPracticalDashboard,
+  PracticalDashboard,
+  PracticalLesson,
+} from '../../api/practicalApi';
 
 /**
  * The hero card uses a diagonal blue gradient. `expo-linear-gradient` gives the exact look
@@ -43,16 +53,23 @@ const HERO_FALLBACK = '#2F55F6';
 const ACTIVE_BG = '#DDF4E7';
 const ACTIVE_TEXT = '#0E7A45';
 
-interface ScheduledLesson {
-  dateTitle: string;
-  dayNum: string;
-  dayName: string;
-  title: string;
-  time: string;
-  instructor: string;
-  duration: string;
-  phone: string;
-}
+/** Design snapshot shown while `/api/v1/practical/dashboard` is not available. */
+const DEMO_LESSON: PracticalLesson = {
+  id: null,
+  title: 'Driving lesson · city traffic',
+  dateTitle: 'Thursday, 24 October',
+  dayNum: '24',
+  dayName: 'THU',
+  time: '18:00',
+  instructor: 'Karim H.',
+  duration: '45 min',
+  phone: '+39061234567',
+  topic: 'City traffic & navigation',
+};
+
+const DEMO_VALID_UNTIL = '9 May 2027';
+const DEMO_ATTEMPTS_LEFT = 2;
+const DEMO_SCHOOL_PHONE = '+39061234567';
 
 /** Outlined "screen with play triangle" icon (Driving videos tile). */
 const PlayBoxGlyph: React.FC<{ color: string }> = ({ color }) => (
@@ -86,6 +103,7 @@ const PlayBoxGlyph: React.FC<{ color: string }> = ({ color }) => (
 export const PracticalDrivingScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const { colors, isDark } = useTheme();
+  const { showError, showSuccess, showInfo, showConfirm } = useToast();
   const insets = useSafeAreaInsets();
 
   // Modals state
@@ -93,20 +111,24 @@ export const PracticalDrivingScreen: React.FC = () => {
   const [detailModalVisible, setDetailModalVisible] = useState(false);
   const [foglioModalVisible, setFoglioModalVisible] = useState(false);
 
-  // Scheduled lesson state
-  const [scheduledLesson, setScheduledLesson] = useState<ScheduledLesson | null>({
-    dateTitle: 'Thursday, 24 October',
-    dayNum: '24',
-    dayName: 'THU',
-    title: 'Driving lesson · city traffic',
-    time: '18:00',
-    instructor: 'Karim H.',
-    duration: '45 min',
-    phone: '+39061234567',
-  });
+  const loadDashboard = useCallback(() => fetchPracticalDashboard(), []);
+  const {
+    data,
+    refreshing,
+    refresh,
+    isDemo: apiIsDemo,
+  } = useApiResource<PracticalDashboard>(loadDashboard);
 
-  const [attemptsLeft, setAttemptsLeft] = useState(2);
-  const validUntil = '9 May 2027';
+  // Locally booked lesson (optimistic until the backend answers) and the dismissal flag.
+  const [bookedLesson, setBookedLesson] = useState<PracticalLesson | null>(null);
+  const [lessonDismissed, setLessonDismissed] = useState(false);
+
+  const isDemo = apiIsDemo || Boolean(data?.pending);
+  const lesson =
+    bookedLesson ?? (lessonDismissed ? null : data?.lesson ?? (isDemo ? DEMO_LESSON : null));
+  const validUntil = data?.validUntil ?? DEMO_VALID_UNTIL;
+  const attemptsLeft = data?.attemptsLeft ?? DEMO_ATTEMPTS_LEFT;
+  const schoolPhone = lesson?.phone || DEMO_SCHOOL_PHONE;
 
   // Palette (theme tokens, same as the other screens)
   const bg = colors.background;
@@ -124,33 +146,31 @@ export const PracticalDrivingScreen: React.FC = () => {
   };
 
   const handleCallSchool = async () => {
-    const phone = '+39061234567';
+    const phone = schoolPhone;
     const url = `tel:${phone}`;
     const canOpen = await Linking.canOpenURL(url).catch(() => false);
     if (canOpen) {
       Linking.openURL(url);
     } else {
-      Alert.alert(
-        'Call TMM Driving School',
-        `Calling hotline at ${phone}\n\nOur Bangla and Italian-speaking instructors are available Mon-Sat, 9:00 - 19:00.`,
-        [{ text: 'OK' }]
+      showInfo(
+        `Calling hotline at ${phone}. Instructors available Mon-Sat, 9:00 - 19:00.`,
+        'Call TMM Driving School'
       );
     }
   };
 
   const handleExamChecklist = () => {
-    Alert.alert(
-      'Practical Exam Checklist (Esame Pratico)',
-      'The Italian Cat. B practical driving exam consists of 3 phases:\n\n1. Pre-drive safety checks & car parts (lights, fluids, tires, mirrors).\n2. Maneuvers (reverse parking, turn in road, emergency stop).\n3. Driving in traffic (city, roundabout, overtaking, motorway entry/exit).',
-      [
-        { text: 'View Car Parts', onPress: () => navigation.navigate('CarParts') },
-        { text: 'View Guide', onPress: () => navigation.navigate('DrivingGuide') },
-        { text: 'Got it', style: 'cancel' },
-      ]
-    );
+    showConfirm({
+      title: 'Practical Exam Checklist',
+      message:
+        'The Italian Cat. B practical exam has 3 phases:\n\n1. Pre-drive safety checks & car parts (lights, fluids, tires, mirrors).\n2. Manoeuvres (parking, turn in road, emergency stop).\n3. Traffic driving (city, roundabout, motorway).\n\nThe Driving guide tile walks you through every manoeuvre.',
+      confirmText: 'Car Parts',
+      cancelText: 'Close',
+      onConfirm: () => navigation.navigate('CarParts'),
+    });
   };
 
-  const handleNewBooking = (data: {
+  const handleNewBooking = async (booking: {
     city: string;
     topic: string;
     date: string;
@@ -158,25 +178,62 @@ export const PracticalDrivingScreen: React.FC = () => {
     instructor: string;
   }) => {
     // Extract day number and name from "Thursday, 24 Oct"
-    const parts = data.date.split(' ');
+    const parts = booking.date.split(' ');
     const dayName = parts[0]?.substring(0, 3).toUpperCase() || 'THU';
     const dayNum = parts[1]?.replace(',', '') || '24';
 
-    setScheduledLesson({
-      dateTitle: data.date,
+    const optimistic: PracticalLesson = {
+      id: null,
+      title: 'Driving lesson · ' + booking.topic.toLowerCase(),
+      dateTitle: booking.date,
       dayNum,
       dayName,
-      title: `Driving lesson · ${data.topic.toLowerCase()}`,
-      time: data.time,
-      instructor: data.instructor,
+      time: booking.time,
+      instructor: booking.instructor,
       duration: '45 min',
-      phone: '+39061234567',
-    });
+      phone: schoolPhone,
+      topic: booking.topic,
+    };
+
+    try {
+      const created = await bookPracticalLesson(booking);
+      setBookedLesson(created ?? optimistic);
+    } catch {
+      showError(
+        'We could not confirm your lesson. Please try again or call the school.',
+        'Booking failed'
+      );
+      return;
+    }
+
+    setLessonDismissed(false);
+    showSuccess(
+      'Your driving lesson with ' +
+        booking.instructor +
+        ' is confirmed for ' +
+        booking.date +
+        ' at ' +
+        booking.time +
+        '.',
+      'Lesson booked'
+    );
   };
 
-  const handleCancelLesson = () => {
-    setScheduledLesson(null);
-    Alert.alert('Lesson Canceled', 'Your scheduled lesson has been canceled.');
+  const handleCancelLesson = async () => {
+    const target = lesson;
+    if (!target) return;
+
+    try {
+      await cancelPracticalLesson(target.id);
+    } catch {
+      showError('We could not cancel this lesson. Please call the school.', 'Cancellation failed');
+      return;
+    }
+
+    setBookedLesson(null);
+    setLessonDismissed(true);
+    showSuccess('Your scheduled lesson has been canceled.', 'Lesson Canceled');
+    refresh();
   };
 
   const tiles = [
@@ -238,7 +295,17 @@ export const PracticalDrivingScreen: React.FC = () => {
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={refresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
       >
+        <DemoBadge visible={isDemo} />
+
         {/* Driving School Hero Banner */}
         <View style={styles.heroCard}>
           {LinearGradient ? (
@@ -330,7 +397,7 @@ export const PracticalDrivingScreen: React.FC = () => {
         </TouchableOpacity>
 
         {/* Scheduled Driving Lesson Card */}
-        {scheduledLesson ? (
+        {lesson ? (
           <TouchableOpacity
             style={[styles.lessonCard, { backgroundColor: cardBg, borderColor: cardBorder }]}
             onPress={() => setDetailModalVisible(true)}
@@ -340,18 +407,18 @@ export const PracticalDrivingScreen: React.FC = () => {
           >
             <View style={[styles.calendarBadge, { backgroundColor: isDark ? '#1E2A54' : '#EAF0FF' }]}>
               <Text style={[styles.calDayName, { color: colors.primary }]}>
-                {scheduledLesson.dayName}
+                {lesson.dayName}
               </Text>
-              <Text style={[styles.calDayNum, { color: textPrimary }]}>{scheduledLesson.dayNum}</Text>
+              <Text style={[styles.calDayNum, { color: textPrimary }]}>{lesson.dayNum}</Text>
             </View>
 
             <View style={styles.lessonInfo}>
               <Text style={[styles.lessonTitle, { color: textPrimary }]}>
-                {scheduledLesson.title}
+                {lesson.title}
               </Text>
               <Text style={[styles.lessonMeta, { color: textMuted }]}>
-                {scheduledLesson.time} · Instructor {scheduledLesson.instructor} ·{' '}
-                {scheduledLesson.duration}
+                {lesson.time} · Instructor {lesson.instructor} ·{' '}
+                {lesson.duration}
               </Text>
             </View>
 
@@ -388,7 +455,7 @@ export const PracticalDrivingScreen: React.FC = () => {
         visible={detailModalVisible}
         onClose={() => setDetailModalVisible(false)}
         onCancelLesson={handleCancelLesson}
-        lesson={scheduledLesson || undefined}
+        lesson={lesson ?? undefined}
       />
 
       <FoglioRosaModal

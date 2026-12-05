@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Image,
   Keyboard,
@@ -8,6 +7,7 @@ import {
   NativeScrollEvent,
   NativeSyntheticEvent,
   Platform,
+  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
@@ -23,6 +23,11 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as ImagePicker from 'expo-image-picker';
 import { RootStackParamList } from '../../navigation/types';
 import { useTheme } from '../../theme/ThemeContext';
+import { useToast } from '../../context/ToastContext';
+import { useChatThread } from '../../hooks/useChatThread';
+import type { ChatThreadItem } from '../../hooks/useChatThread';
+import { chatTimeLabel } from '../../api/chatApi';
+import { DemoBadge } from '../../components/DemoBadge';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type Tab = 'chat' | 'results';
@@ -32,9 +37,26 @@ type FeatureKey = 'dictionary' | 'audio' | 'video' | 'live';
 /* Data model                                                                 */
 /* -------------------------------------------------------------------------- */
 
+type PendingFlag = 'sending' | 'failed';
+
 type ChatMessage =
-  | { id: string; kind: 'text'; from: 'user' | 'support'; text: string; time: string }
-  | { id: string; kind: 'image'; from: 'user' | 'support'; uri?: string; filename: string; time: string }
+  | {
+      id: string;
+      kind: 'text';
+      from: 'user' | 'support';
+      text: string;
+      time: string;
+      pending?: PendingFlag;
+    }
+  | {
+      id: string;
+      kind: 'image';
+      from: 'user' | 'support';
+      uri?: string;
+      filename: string;
+      time: string;
+      pending?: PendingFlag;
+    }
   | {
       id: string;
       kind: 'licence';
@@ -52,7 +74,7 @@ const FEATURE_LABELS: Record<FeatureKey, string> = {
   live: 'Recorded live classes',
 };
 
-// TODO: replace with the real conversation (API / websocket). This is the design snapshot.
+// Design snapshot shown under the live thread while /chat/messages is missing.
 const INITIAL_MESSAGES: ChatMessage[] = [
   { id: 'm1', kind: 'image', from: 'user', filename: 'Payment receipt.jpg', time: '23:10' },
   {
@@ -65,25 +87,45 @@ const INITIAL_MESSAGES: ChatMessage[] = [
   {
     id: 'm3',
     kind: 'licence',
-    title: 'Licence key · Patente B',
-    subtitle: '180 days · activated today',
+    title: 'Licence key \u00B7 Patente B',
+    subtitle: '180 days \u00B7 activated today',
     features: ['dictionary', 'audio', 'video', 'live'],
     validUntil: '25 Jan 2027',
   },
   { id: 'm4', kind: 'event', label: 'Application activated', time: '23:13' },
 ];
 
-// TODO: derive from the backend. Static counts from the design.
+// Design snapshot: shown only while the chat endpoint is missing.
 const TAB_COUNTS = { chat: 12, results: 0 };
-const SUPPORT_ONLINE = true;
 const BOTTOM_STICK_THRESHOLD = 80;
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const nowTime = () => {
-  const d = new Date();
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+/** Maps an API thread item onto the screen's message model. */
+function toScreenMessage(item: ChatThreadItem): ChatMessage {
+  const { message, outgoing } = item;
+  const time = chatTimeLabel(message.createdAt);
+  const from = message.from === 'support' ? 'support' : 'user';
+  const pending: PendingFlag | undefined =
+    outgoing && outgoing.status !== 'local' ? outgoing.status : undefined;
+
+  if (message.kind === 'system') {
+    return { id: item.key, kind: 'event', label: message.text || 'Update', time };
+  }
+
+  if (message.kind === 'image') {
+    return {
+      id: item.key,
+      kind: 'image',
+      from,
+      uri: message.attachmentUrl ?? undefined,
+      filename: message.fileName ?? 'Photo.jpg',
+      time,
+      pending,
+    };
+  }
+
+  const text = message.kind === 'audio' ? '🎤 ' + (message.text || 'Voice message') : message.text;
+  return { id: item.key, kind: 'text', from, text, time, pending };
+}
 
 /* -------------------------------------------------------------------------- */
 /* Palette (light + dark)                                                     */
@@ -137,6 +179,7 @@ const getPalette = (isDark: boolean) => ({
   inputIcon: isDark ? '#8F9BB3' : '#8B95A8',
   send: isDark ? '#4C74FF' : '#2D5BFF',
 
+  retryText: '#DC2626',
   emptyIcon: isDark ? '#334155' : '#C4CAD6',
   emptyTitle: isDark ? '#FFFFFF' : '#0F172A',
   emptySub: isDark ? '#8F9BB3' : '#98A2B3',
@@ -179,9 +222,17 @@ const HeaderButton = memo(
 /* -------------------------------------------------------------------------- */
 
 const ImageMessage = memo(
-  ({ m, c }: { m: Extract<ChatMessage, { kind: 'image' }>; c: Palette }) => (
+  ({
+    m,
+    c,
+    onRetry,
+  }: {
+    m: Extract<ChatMessage, { kind: 'image' }>;
+    c: Palette;
+    onRetry: (id: string) => void;
+  }) => (
     <View style={[styles.imageWrap, m.from === 'user' ? styles.alignRight : styles.alignLeft]}>
-      <View style={styles.imageBox}>
+      <View style={[styles.imageBox, m.pending === 'sending' && styles.sendingBubble]}>
         {m.uri ? (
           <Image source={{ uri: m.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
         ) : (
@@ -201,6 +252,18 @@ const ImageMessage = memo(
         </View>
       </View>
       <Text style={[styles.timestamp, { color: c.timestamp }]}>{m.time}</Text>
+      {m.pending === 'failed' && (
+        <TouchableOpacity
+          style={styles.retryRow}
+          onPress={() => onRetry(m.id)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Retry sending photo"
+        >
+          <Ionicons name="refresh" size={12} color={c.retryText} />
+          <Text style={[styles.retryText, { color: c.retryText }]}>Not sent \u00B7 Retry</Text>
+        </TouchableOpacity>
+      )}
     </View>
   ),
 );
@@ -211,15 +274,22 @@ const TextMessage = memo(
     c,
     showTime,
     onToggleTime,
+    onRetry,
   }: {
     m: Extract<ChatMessage, { kind: 'text' }>;
     c: Palette;
     showTime: boolean;
     onToggleTime: (id: string) => void;
+    onRetry: (id: string) => void;
   }) => {
     const mine = m.from === 'user';
     return (
-      <View style={mine ? styles.alignRight : styles.alignLeft}>
+      <View
+        style={[
+          mine ? styles.alignRight : styles.alignLeft,
+          m.pending === 'sending' && styles.sendingBubble,
+        ]}
+      >
         <Pressable
           onPress={() => onToggleTime(m.id)}
           style={[
@@ -239,6 +309,18 @@ const TextMessage = memo(
           <Text style={[styles.bubbleText, { color: mine ? '#FFFFFF' : c.supportBubbleText }]}>{m.text}</Text>
         </Pressable>
         {showTime && <Text style={[styles.timestamp, { color: c.timestamp }]}>{m.time}</Text>}
+        {m.pending === 'failed' && (
+          <TouchableOpacity
+            style={styles.retryRow}
+            onPress={() => onRetry(m.id)}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Retry sending message"
+          >
+            <Ionicons name="refresh" size={12} color={c.retryText} />
+            <Text style={[styles.retryText, { color: c.retryText }]}>Not sent \u00B7 Retry</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   },
@@ -316,26 +398,50 @@ const EventPill = memo(
 /* -------------------------------------------------------------------------- */
 
 export const SupportChatScreen: React.FC = () => {
+  const { showError, showInfo } = useToast();
   const navigation = useNavigation<NavigationProp>();
   const { isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const c = getPalette(isDark);
 
   const [activeTab, setActiveTab] = useState<Tab>('chat');
-  const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
+
+  const {
+    items,
+    loading,
+    isDemo,
+    online,
+    sendText,
+    sendAttachment,
+    retry,
+  } = useChatThread('support');
+
+  // Live thread when the API answers, design snapshot underneath it when the endpoint is missing.
+  const messages = useMemo<ChatMessage[]>(() => {
+    const live = items.map(toScreenMessage);
+    return isDemo ? [...INITIAL_MESSAGES, ...live] : live;
+  }, [items, isDemo]);
+
+  const chatCount = isDemo ? TAB_COUNTS.chat : messages.length;
+
   const [inputText, setInputText] = useState('');
   const [timeShownFor, setTimeShownFor] = useState<string | null>(null);
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const stickToBottomRef = useRef(true);
 
-  /* ---- keyboard: drop the safe-area padding while the keyboard is open ---- */
+  /* ---- keyboard: track exact keyboard height so the bar sits cleanly above it ---- */
   useEffect(() => {
     const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const s = Keyboard.addListener(showEvt, () => setKeyboardVisible(true));
-    const h = Keyboard.addListener(hideEvt, () => setKeyboardVisible(false));
+    const s = Keyboard.addListener(showEvt, (e) => {
+      setKeyboardHeight(e.endCoordinates.height);
+      if (stickToBottomRef.current) {
+        setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
+      }
+    });
+    const h = Keyboard.addListener(hideEvt, () => setKeyboardHeight(0));
     return () => {
       s.remove();
       h.remove();
@@ -357,19 +463,14 @@ export const SupportChatScreen: React.FC = () => {
     if (stickToBottomRef.current) scrollToEnd(true);
   }, [scrollToEnd]);
 
-  /* ---- sending ---- */
-  const appendMessage = useCallback((msg: ChatMessage) => {
-    stickToBottomRef.current = true;
-    setMessages((prev) => [...prev, msg]);
-  }, []);
-
+  /* ---- sending (optimistic, the hook reconciles with the server) ---- */
   const handleSend = useCallback(() => {
     const text = inputText.trim();
     if (!text) return;
-    // TODO: send through the API / websocket and update status on failure.
-    appendMessage({ id: makeId(), kind: 'text', from: 'user', text, time: nowTime() });
+    stickToBottomRef.current = true;
+    sendText(text);
     setInputText('');
-  }, [inputText, appendMessage]);
+  }, [inputText, sendText]);
 
   const handlePickImage = useCallback(async () => {
     try {
@@ -380,16 +481,16 @@ export const SupportChatScreen: React.FC = () => {
       if (res.canceled || !res.assets?.length) return;
       const asset = res.assets[0];
       const filename = asset.fileName ?? asset.uri.split('/').pop() ?? 'Photo.jpg';
-      // TODO: upload the file, then replace the local uri with the remote one.
-      appendMessage({ id: makeId(), kind: 'image', from: 'user', uri: asset.uri, filename, time: nowTime() });
+      stickToBottomRef.current = true;
+      sendAttachment({ uri: asset.uri, name: filename, type: asset.mimeType ?? 'image/jpeg' });
     } catch {
-      Alert.alert('Could not open photos', 'Please try again.');
+      showError('Could not open photos. Please try again.');
     }
-  }, [appendMessage]);
+  }, [sendAttachment, showError]);
 
   const handleMic = useCallback(
-    () => Alert.alert('Voice messages', 'Voice messages are coming soon.'),
-    [],
+    () => showInfo('Voice messages are coming soon.'),
+    [showInfo],
   );
 
   const handleToggleTime = useCallback(
@@ -402,10 +503,16 @@ export const SupportChatScreen: React.FC = () => {
     ({ item }: { item: ChatMessage }) => {
       switch (item.kind) {
         case 'image':
-          return <ImageMessage m={item} c={c} />;
+          return <ImageMessage m={item} c={c} onRetry={retry} />;
         case 'text':
           return (
-            <TextMessage m={item} c={c} showTime={timeShownFor === item.id} onToggleTime={handleToggleTime} />
+            <TextMessage
+              m={item}
+              c={c}
+              showTime={timeShownFor === item.id}
+              onToggleTime={handleToggleTime}
+              onRetry={retry}
+            />
           );
         case 'licence':
           return <LicenceCard m={item} c={c} />;
@@ -413,24 +520,33 @@ export const SupportChatScreen: React.FC = () => {
           return <EventPill m={item} c={c} />;
       }
     },
-    [c, timeShownFor, handleToggleTime],
+    [c, timeShownFor, handleToggleTime, retry],
   );
 
   const keyExtractor = useCallback((m: ChatMessage) => m.id, []);
   const Separator = useMemo(() => () => <View style={styles.separator} />, []);
 
-  const inputBarBottom = keyboardVisible ? 10 : Math.max(insets.bottom - 7, 10);
+  const inputBarBottom =
+    keyboardHeight > 0
+      ? Platform.OS === 'android'
+        ? keyboardHeight + 8
+        : 10
+      : Math.max(insets.bottom - 7, 10);
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: c.screenBg }]}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}
+      >
         {/* Header */}
         <View style={styles.header}>
           <HeaderButton c={c} icon="arrow-back" size={20} label="Go back" onPress={navigation.goBack} />
 
           <View style={[styles.avatar, { backgroundColor: c.avatarBg }]}>
             <Ionicons name="headset-outline" size={21} color="#FFFFFF" />
-            {SUPPORT_ONLINE && (
+            {online && (
               <View
                 style={[styles.onlineDot, { backgroundColor: c.avatarBg, borderColor: c.dotRing }]}
                 accessibilityLabel="Online"
@@ -443,20 +559,27 @@ export const SupportChatScreen: React.FC = () => {
               TMM Support
             </Text>
             <Text style={[styles.supportStatus, { color: c.headerSub }]} numberOfLines={1}>
-              Usually replies within 1 hour · 24/7
+              Usually replies within 1 hour {'\u00B7'} 24/7
             </Text>
           </View>
 
-          {/* TODO: no spec for this action yet. */}
-          <HeaderButton c={c} icon="radio-button-on-outline" size={20} label="Support options" onPress={() => {}} />
+          <HeaderButton
+            c={c}
+            icon="radio-button-on-outline"
+            size={20}
+            label="Support options"
+            onPress={() => showInfo('Support options are coming soon.')}
+          />
         </View>
+
+        <DemoBadge visible={isDemo} style={styles.demoBadge} />
 
         {/* Tabs */}
         <View style={[styles.tabsRow, { backgroundColor: c.tabsBg }]} accessibilityRole="tablist">
           {(
             [
-              { key: 'chat', label: `Chat · ${TAB_COUNTS.chat}` },
-              { key: 'results', label: `Test results · ${TAB_COUNTS.results}` },
+              { key: 'chat', label: `Chat \u00B7 ${chatCount}` },
+              { key: 'results', label: `Test results \u00B7 ${TAB_COUNTS.results}` },
             ] as const
           ).map((t) => {
             const active = activeTab === t.key;
@@ -494,6 +617,21 @@ export const SupportChatScreen: React.FC = () => {
               onContentSizeChange={handleContentSizeChange}
               onLayout={() => stickToBottomRef.current && scrollToEnd(false)}
               extraData={timeShownFor}
+              ListEmptyComponent={
+                <View style={styles.chatEmpty}>
+                  {loading ? (
+                    <ActivityIndicator color={c.send} />
+                  ) : (
+                    <>
+                      <Ionicons name="chatbubbles-outline" size={34} color={c.emptyIcon} />
+                      <Text style={[styles.emptyTitle, { color: c.emptyTitle }]}>No messages yet</Text>
+                      <Text style={[styles.emptySub, { color: c.emptySub }]}>
+                        Write to TMM support and we will reply here.
+                      </Text>
+                    </>
+                  )}
+                </View>
+              }
             />
 
             {/* Input bar */}
@@ -505,7 +643,7 @@ export const SupportChatScreen: React.FC = () => {
             >
               <View style={[styles.inputContainer, { backgroundColor: c.inputBg }]}>
                 <TextInput
-                  placeholder="Type a message…"
+                  placeholder="Type a message..."
                   placeholderTextColor={c.placeholder}
                   value={inputText}
                   onChangeText={setInputText}
@@ -822,6 +960,26 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+
+  // Delivery state, demo banner and chat empty state
+  sendingBubble: { opacity: 0.6 },
+  retryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+    alignSelf: 'flex-end',
+  },
+  retryText: { fontSize: 11, lineHeight: 14, fontWeight: '600' },
+  demoBadge: { marginHorizontal: 20, marginTop: 8 },
+  chatEmpty: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 40,
+    paddingTop: 60,
+    gap: 6,
   },
 
   // Results tab (empty)

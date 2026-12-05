@@ -76,7 +76,7 @@ const TABS: TabKey[] = ['All', 'Saved', 'Always true', 'Always false'];
 /* -------------------------------------------------------------------------- */
 
 const CarGraphic: React.FC = () => (
-  <Svg width={34} height={28} viewBox="0 0 36 28">
+  <Svg width={44} height={34} viewBox="0 0 36 28">
     <Path
       d="M7 13L10.2 6.5C10.8 5.3 12 4.5 13.4 4.5H22.6C24 4.5 25.2 5.3 25.8 6.5L29 13"
       stroke="#344054"
@@ -126,9 +126,10 @@ const LevelCrossingSign: React.FC<{ width?: number; height?: number }> = ({
   </Svg>
 );
 
-const WordThumbnail: React.FC<{ type: ThumbnailType; bg: string }> = ({
+const WordThumbnail: React.FC<{ type?: ThumbnailType; bg: string; tint?: string }> = ({
   type,
   bg,
+  tint,
 }) => {
   switch (type) {
     case 'car':
@@ -178,7 +179,39 @@ const WordThumbnail: React.FC<{ type: ThumbnailType; bg: string }> = ({
           <ShieldCheck size={30} color="#12804A" strokeWidth={2.2} />
         </View>
       );
+
+    // Words without artwork, or with an unknown artwork type, get a quiet glyph
+    // instead of an empty grey square.
+    default:
+      return (
+        <View style={[styles.thumbBox, { backgroundColor: bg }]}>
+          <BookOpen size={24} color={tint ?? '#98A2B3'} strokeWidth={1.7} />
+        </View>
+      );
   }
+};
+
+/**
+ * Dictionary artwork is landscape, so it fills the 84x64 slot edge to edge
+ * (cover mode plus a clipped box) instead of floating inside grey letterbox bars.
+ * A broken or missing file falls back to the quiet placeholder glyph.
+ */
+const WordImage: React.FC<{ uri: string; bg: string; tint?: string }> = ({ uri, bg, tint }) => {
+  // React Native cannot paint SVG artwork, so those rows go straight to the glyph.
+  const [failed, setFailed] = useState(() => /\.svg($|\?)/i.test(uri));
+
+  if (failed) return <WordThumbnail bg={bg} tint={tint} />;
+
+  return (
+    <View style={[styles.thumbBox, { backgroundColor: bg }]}>
+      <Image
+        source={{ uri }}
+        style={styles.thumbImage}
+        resizeMode="cover"
+        onError={() => setFailed(true)}
+      />
+    </View>
+  );
 };
 
 /* -------------------------------------------------------------------------- */
@@ -425,15 +458,13 @@ export const DictionaryScreen: React.FC = () => {
             >
               {/* Left Thumbnail */}
               {item.imageUrl ? (
-                <View style={[styles.thumbBox, { backgroundColor: colors.thumbBg }]}>
-                  <Image
-                    source={{ uri: item.imageUrl }}
-                    style={{ width: 52, height: 52, borderRadius: 10 }}
-                    resizeMode="contain"
-                  />
-                </View>
+                <WordImage uri={item.imageUrl} bg={colors.thumbBg} tint={colors.textMuted} />
               ) : (
-                <WordThumbnail type={item.thumbnailType} bg={colors.thumbBg} />
+                <WordThumbnail
+                  type={item.thumbnailType}
+                  bg={colors.thumbBg}
+                  tint={colors.textMuted}
+                />
               )}
 
               {/* Center Details */}
@@ -612,14 +643,18 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
 
-  /* 64x64 Thumbnails (proportional to 14/13/11 typography) */
+  /* 84x64 Thumbnails - landscape slot for the API artwork */
   thumbBox: {
-    width: 64,
+    width: 84,
     height: 64,
-    borderRadius: 14,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
+  },
+  thumbImage: {
+    width: '100%',
+    height: '100%',
   },
   parkingSign: {
     width: 38,
@@ -636,9 +671,9 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   carriagewayBox: {
-    width: 64,
+    width: 84,
     height: 64,
-    borderRadius: 14,
+    borderRadius: 12,
     overflow: 'hidden',
     flexDirection: 'row',
     backgroundColor: '#464B53',

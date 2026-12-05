@@ -6,7 +6,6 @@ import {
   Modal,
   TouchableOpacity,
   ScrollView,
-  Alert,
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -64,15 +63,11 @@ export const BookLessonModal: React.FC<BookLessonModalProps> = ({
       instructor: 'Karim H.',
     };
     onClose();
+    // The screen owns the booking request and shows the success / error toast.
     setTimeout(() => {
       if (onBookSuccess) {
         onBookSuccess(bookingData);
       }
-      Alert.alert(
-        'Lesson Booked Successfully! 🎉',
-        `Your driving lesson with Karim H. is confirmed for ${selectedDate} at ${selectedTime}.\n\nCity: ${selectedCity}\nTopic: ${topicObj?.title}`,
-        [{ text: 'Great' }]
-      );
     }, 150);
   };
 

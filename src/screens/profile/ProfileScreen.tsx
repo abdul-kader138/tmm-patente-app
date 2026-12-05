@@ -1,5 +1,6 @@
-import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
   Modal,
   Pressable,
@@ -14,9 +15,15 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../../navigation/types';
+import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '../../theme/ThemeContext';
 import { STUDY_LANGUAGE_LABELS, useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { ApiError } from '../../api/client';
+import { AccountProfile, getAccountProfile, removeAvatar, uploadAvatar } from '../../api/accountApi';
+import { fetchReadinessPercent } from '../../api/progressApi';
+import { useApiResource } from '../../hooks/useApiResource';
+import { useQuizPreferences } from '../../hooks/useQuizPreferences';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -26,12 +33,8 @@ type McIconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
 /* Helpers & Step 2-7 Study Metric Placeholders                               */
 /* -------------------------------------------------------------------------- */
 
-const DEFAULT_STUDY_METRICS = {
-  readinessPercent: 78,
-  licenceCategory: 'Patente B',
-  quizSummary: '30 Q · 20 min',
-  offlineSize: '1.2 GB',
-};
+/** Fixed app scope; every other dashboard metric is loaded live. */
+const LICENCE_CATEGORY = 'Patente B';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -164,13 +167,59 @@ export const ProfileScreen: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const { isDark, mode, toggleTheme } = useTheme();
   const c = getPalette(isDark);
-  const { user, entitlements, isAuthenticated, selectedLang, logout, refreshSession } = useAuth();
-  const { showInfo, showConfirm } = useToast();
+  const { user, entitlements, isAuthenticated, selectedLang, logout, refreshSession, applyAccountProfile } = useAuth();
+  const { showInfo, showConfirm, showError, showSuccess } = useToast();
 
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [devModalVisible, setDevModalVisible] = useState(false);
   const tapCountRef = useRef(0);
   const lastTapTimeRef = useRef(0);
+
+  // Canonical profile (`GET /api/v1/account`): real avatar, phone and 2FA flag.
+  const loadAccount = useCallback(
+    () => (isAuthenticated ? getAccountProfile() : Promise.resolve(null)),
+    [isAuthenticated],
+  );
+  const loadReadiness = useCallback(
+    () => (isAuthenticated ? fetchReadinessPercent() : Promise.resolve(null)),
+    [isAuthenticated],
+  );
+  const account = useApiResource<AccountProfile | null>(loadAccount, { refetchOnFocus: true });
+  const quizPrefs = useQuizPreferences();
+  const readiness = useApiResource<number | null>(loadReadiness, { refetchOnFocus: true });
+  const syncedProfileRef = useRef('');
+
+  // Context wins right after an edit (applyAccountProfile), the API payload wins on load.
+  const profile = isAuthenticated ? user ?? account.data : null;
+  const avatarUri = avatarFailed ? null : profile?.avatar_url ?? null;
+  const readinessLabel =
+    typeof readiness.data === 'number' ? `${readiness.data}% ready` : 'Not measured yet';
+  const quizSummary = `${quizPrefs.preferences.questionsCount} Q · ${quizPrefs.preferences.timeLimit} min`;
+  const twoFactorLabel = profile?.two_factor_enabled ? '2FA on' : '2FA off';
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [profile?.avatar_url]);
+
+  // Push the live account payload into the cached session so every screen agrees.
+  useEffect(() => {
+    const live = account.data;
+    if (!live) return;
+    const key = [
+      live.id,
+      live.first_name,
+      live.last_name,
+      live.email,
+      live.phone ?? '',
+      live.avatar_url ?? '',
+      String(live.two_factor_enabled),
+    ].join('|');
+    if (syncedProfileRef.current === key) return;
+    syncedProfileRef.current = key;
+    void applyAccountProfile(live);
+  }, [account.data, applyAccountProfile]);
 
   useFocusEffect(
     useCallback(() => {
@@ -199,6 +248,59 @@ export const ProfileScreen: React.FC = () => {
     (title: string) => showInfo('This feature is coming soon.', title),
     [showInfo],
   );
+
+  const handlePickAvatar = useCallback(async () => {
+    setAvatarSheetVisible(false);
+    if (avatarBusy) return;
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        showInfo('Allow photo access to change your profile picture.', 'Permission needed');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets?.length) return;
+
+      setAvatarBusy(true);
+      const updated = await uploadAvatar(result.assets[0].uri);
+      await applyAccountProfile(updated);
+      setAvatarFailed(false);
+      void account.refresh();
+      showSuccess('Your profile photo has been updated.', 'Photo saved');
+    } catch (err) {
+      showError(
+        err instanceof ApiError ? err.message : 'Could not upload the photo. Please try again.',
+        'Upload failed',
+      );
+    } finally {
+      setAvatarBusy(false);
+    }
+  }, [account, applyAccountProfile, avatarBusy, showError, showInfo, showSuccess]);
+
+  const handleRemoveAvatar = useCallback(async () => {
+    setAvatarSheetVisible(false);
+    if (avatarBusy || !avatarUri) return;
+    setAvatarBusy(true);
+    try {
+      const updated = await removeAvatar();
+      await applyAccountProfile(updated);
+      setAvatarFailed(false);
+      void account.refresh();
+      showSuccess('Your profile photo has been removed.', 'Photo removed');
+    } catch (err) {
+      showError(
+        err instanceof ApiError ? err.message : 'Could not remove the photo. Please try again.',
+        'Remove failed',
+      );
+    } finally {
+      setAvatarBusy(false);
+    }
+  }, [account, applyAccountProfile, avatarBusy, avatarUri, showError, showSuccess]);
 
   const handleLogout = useCallback(() => {
     showConfirm({
@@ -230,14 +332,14 @@ export const ProfileScreen: React.FC = () => {
             key: 'progress',
             icon: { set: 'ion', name: 'stats-chart', tone: 'green' },
             label: 'Learning progress',
-            value: `${DEFAULT_STUDY_METRICS.readinessPercent}% ready`,
+            value: readinessLabel,
             onPress: () => navigation.navigate('MainTabs', { screen: 'Progress' }),
           },
           {
             key: 'category',
             icon: { set: 'ion', name: 'car', tone: 'blue' },
             label: 'Licence category',
-            value: DEFAULT_STUDY_METRICS.licenceCategory,
+            value: LICENCE_CATEGORY,
             onPress: () => navigation.navigate('QuizSettings'),
           },
           {
@@ -251,7 +353,7 @@ export const ProfileScreen: React.FC = () => {
             key: 'quiz',
             icon: { set: 'mci', name: 'target', tone: 'gray' },
             label: 'Quiz settings',
-            value: DEFAULT_STUDY_METRICS.quizSummary,
+            value: quizSummary,
             onPress: () => navigation.navigate('QuizSettings'),
           },
           // Not in the mockup, kept on purpose.
@@ -279,8 +381,8 @@ export const ProfileScreen: React.FC = () => {
             key: 'offline',
             icon: { set: 'ion', name: 'download-outline', tone: 'gray' },
             label: 'Offline downloads',
-            value: DEFAULT_STUDY_METRICS.offlineSize,
-            // TODO: navigate to the downloads manager.
+            value: 'None yet',
+            // Downloads manager ships with the offline pack phase.
             onPress: () => comingSoon('Offline downloads'),
           },
         ],
@@ -289,6 +391,17 @@ export const ProfileScreen: React.FC = () => {
         key: 'account',
         title: 'ACCOUNT',
         items: [
+          ...(isAuthenticated
+            ? [
+                {
+                  key: 'accountSettings',
+                  icon: { set: 'ion' as const, name: 'shield-checkmark-outline' as const, tone: 'blue' as const },
+                  label: 'Edit profile & security',
+                  value: twoFactorLabel,
+                  onPress: () => navigation.navigate('AccountSettings'),
+                },
+              ]
+            : []),
           {
             key: 'store',
             icon: { set: 'mci', name: 'crown-outline', tone: 'orange' },
@@ -300,14 +413,14 @@ export const ProfileScreen: React.FC = () => {
             key: 'web',
             icon: { set: 'ion', name: 'qr-code-outline', tone: 'gray' },
             label: 'Login on web app',
-            // TODO: open the QR scanner / web login flow.
+            // QR hand-off to the web app is planned with the sync phase.
             onPress: () => comingSoon('Login on web app'),
           },
           {
             key: 'form',
             icon: { set: 'ion', name: 'document-text-outline', tone: 'gray' },
             label: 'TT2112 form (PDF)',
-            // TODO: open / download the PDF (Linking.openURL or expo-file-system + sharing).
+            // PDF export needs Linking.openURL or expo-file-system + sharing.
             onPress: () => comingSoon('TT2112 form'),
           },
           {
@@ -332,13 +445,25 @@ export const ProfileScreen: React.FC = () => {
         ],
       },
     ],
-    [navigation, mode, toggleTheme, comingSoon, handleLogout, isAuthenticated, studyLanguageLabel, licenceDaysLabel],
+    [
+      navigation,
+      mode,
+      toggleTheme,
+      comingSoon,
+      handleLogout,
+      isAuthenticated,
+      studyLanguageLabel,
+      licenceDaysLabel,
+      readinessLabel,
+      quizSummary,
+      twoFactorLabel,
+    ],
   );
 
-  const displayName = user?.name || 'Guest Learner';
+  const displayName = profile?.name || 'Guest Learner';
   const displayMeta =
-    isAuthenticated && user
-      ? `ID ${user.id} · ${user.email}`
+    isAuthenticated && profile
+      ? `ID ${profile.id} · ${profile.email}`
       : 'Not signed in · Tap to sync progress';
 
   const premiumLabel = !isAuthenticated
@@ -351,51 +476,75 @@ export const ProfileScreen: React.FC = () => {
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: c.screenBg }]}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Profile header */}
-        <View style={styles.profileRow}>
-          <View style={[styles.avatar, { backgroundColor: c.avatarBg, overflow: 'hidden' }]} accessibilityElementsHidden>
-            {user?.avatar_url && !avatarFailed ? (
-              <Image
-                source={{ uri: user.avatar_url }}
-                style={{ width: 56, height: 56, borderRadius: 28 }}
-                onError={() => setAvatarFailed(true)}
-              />
-            ) : (
-              <Text style={[styles.avatarText, { color: c.avatarText }]}>{getInitials(displayName)}</Text>
-            )}
-          </View>
+      {/* Fixed profile header: the avatar/name/premium block stays pinned,
+          only the menu sections below scroll underneath it. */}
+      <View style={styles.headerBlock}>
+        <View style={styles.headerInner}>
+          {/* Profile header */}
+          <View style={styles.profileRow}>
+            <View style={styles.avatarWrap}>
+              <View style={[styles.avatar, { backgroundColor: c.avatarBg, overflow: 'hidden' }]} accessibilityElementsHidden>
+                {avatarUri ? (
+                  <Image
+                    source={{ uri: avatarUri }}
+                    style={{ width: 56, height: 56, borderRadius: 28 }}
+                    onError={() => setAvatarFailed(true)}
+                  />
+                ) : (
+                  <Text style={[styles.avatarText, { color: c.avatarText }]}>{getInitials(displayName)}</Text>
+                )}
+              </View>
 
-          <View style={styles.userInfo}>
-            <Text style={[styles.userName, { color: c.name }]} numberOfLines={1}>
-              {displayName}
-            </Text>
-            <Text style={[styles.userMeta, { color: c.meta }]} numberOfLines={1}>
-              {displayMeta}
-            </Text>
+              {isAuthenticated ? (
+                <Pressable
+                  style={[styles.avatarBadge, { backgroundColor: c.tone.blue.fg, borderColor: c.cardBg }]}
+                  onPress={() => setAvatarSheetVisible(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Change profile photo"
+                >
+                  {avatarBusy ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Ionicons name="camera" size={12} color="#FFFFFF" />
+                  )}
+                </Pressable>
+              ) : null}
+            </View>
 
-            <Pressable
-              style={[styles.premiumBadge, { backgroundColor: c.badgeBg }]}
-              onPress={() =>
-                isAuthenticated
-                  ? navigation.navigate('Paywall')
-                  : navigation.navigate('Auth', { initialMode: 'login' })
-              }
-              accessibilityRole="button"
-              accessibilityLabel={premiumLabel}
-            >
-              <MaterialCommunityIcons
-                name={isAuthenticated ? 'crown-outline' : 'account-circle-outline'}
-                size={13}
-                color={c.badgeText}
-              />
-              <Text style={[styles.premiumText, { color: c.badgeText }]} numberOfLines={1}>
-                {premiumLabel}
+            <View style={styles.userInfo}>
+              <Text style={[styles.userName, { color: c.name }]} numberOfLines={1}>
+                {displayName}
               </Text>
-            </Pressable>
+              <Text style={[styles.userMeta, { color: c.meta }]} numberOfLines={1}>
+                {displayMeta}
+              </Text>
+
+              <Pressable
+                style={[styles.premiumBadge, { backgroundColor: c.badgeBg }]}
+                onPress={() =>
+                  isAuthenticated
+                    ? navigation.navigate('Paywall')
+                    : navigation.navigate('Auth', { initialMode: 'login' })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={premiumLabel}
+              >
+                <MaterialCommunityIcons
+                  name={isAuthenticated ? 'crown-outline' : 'account-circle-outline'}
+                  size={13}
+                  color={c.badgeText}
+                />
+                <Text style={[styles.premiumText, { color: c.badgeText }]} numberOfLines={1}>
+                  {premiumLabel}
+                </Text>
+              </Pressable>
+            </View>
           </View>
         </View>
+        <View style={[styles.headerDivider, { backgroundColor: c.divider }]} />
+      </View>
 
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {/* Sections */}
         {sections.map((section) => (
           <View key={section.key} style={styles.section}>
@@ -424,6 +573,54 @@ export const ProfileScreen: React.FC = () => {
           </Text>
         </TouchableOpacity>
       </ScrollView>
+
+      {/* Avatar actions sheet */}
+      <Modal
+        visible={avatarSheetVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAvatarSheetVisible(false)}
+      >
+        <View style={styles.avatarSheetBackdrop}>
+          <Pressable style={styles.avatarSheetDismiss} onPress={() => setAvatarSheetVisible(false)} />
+          <View style={[styles.avatarSheet, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
+            <Text style={[styles.avatarSheetTitle, { color: c.label }]}>Profile photo</Text>
+
+            <TouchableOpacity
+              style={[styles.avatarSheetOption, { borderColor: c.divider }]}
+              onPress={() => void handlePickAvatar()}
+              accessibilityRole="button"
+              accessibilityLabel="Choose a photo from the library"
+            >
+              <Ionicons name="image-outline" size={18} color={c.tone.blue.fg} />
+              <Text style={[styles.avatarSheetOptionText, { color: c.label }]}>
+                {avatarUri ? 'Choose another photo' : 'Choose from library'}
+              </Text>
+            </TouchableOpacity>
+
+            {avatarUri ? (
+              <TouchableOpacity
+                style={[styles.avatarSheetOption, { borderColor: c.divider }]}
+                onPress={() => void handleRemoveAvatar()}
+                accessibilityRole="button"
+                accessibilityLabel="Remove the profile photo"
+              >
+                <Ionicons name="trash-outline" size={18} color={c.tone.red.fg} />
+                <Text style={[styles.avatarSheetOptionText, { color: c.tone.red.fg }]}>Remove photo</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <TouchableOpacity
+              style={styles.avatarSheetCancel}
+              onPress={() => setAvatarSheetVisible(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel"
+            >
+              <Text style={[styles.avatarSheetCancelText, { color: c.value }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* Secret Developer Easter Egg Modal (activated by 5 quick taps) */}
       <Modal
@@ -557,11 +754,14 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   content: {
     paddingHorizontal: 20,
-    paddingTop: 7.5, // header block starts at y 54.5 (safe area 47 + 7.5)
+    paddingTop: 10, // sections start just under the pinned header hairline
     paddingBottom: 24,
   },
 
-  // Profile header
+  // Profile header (pinned above the ScrollView, same 20pt gutters)
+  headerBlock: { paddingTop: 7.5 }, // header block starts at y 54.5 (safe area 47 + 7.5)
+  headerInner: { paddingHorizontal: 20, paddingBottom: 10 },
+  headerDivider: { height: 1 },
   profileRow: { flexDirection: 'row', alignItems: 'center' },
   avatar: {
     width: 56,
@@ -757,5 +957,66 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '700',
+  },
+  avatarWrap: {
+    width: 56,
+    height: 56,
+  },
+  avatarBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarSheetBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+  },
+  avatarSheetDismiss: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  avatarSheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderWidth: 1,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 24,
+    gap: 8,
+  },
+  avatarSheetTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  avatarSheetOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+  },
+  avatarSheetOptionText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  avatarSheetCancel: {
+    alignItems: 'center',
+    paddingVertical: 12,
+    marginTop: 4,
+  },
+  avatarSheetCancelText: {
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

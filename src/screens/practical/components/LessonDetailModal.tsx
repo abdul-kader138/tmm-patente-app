@@ -5,11 +5,11 @@ import {
   StyleSheet,
   Modal,
   TouchableOpacity,
-  Alert,
   Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../../theme/ThemeContext';
+import { useToast } from '../../../context/ToastContext';
 
 interface LessonDetailModalProps {
   visible: boolean;
@@ -43,45 +43,48 @@ export const LessonDetailModal: React.FC<LessonDetailModalProps> = ({
   },
 }) => {
   const { isDark } = useTheme();
+  const { showConfirm, showInfo } = useToast();
 
   const handleCall = async () => {
-    const url = `tel:${lesson.phone}`;
+    const url = 'tel:' + lesson.phone;
     const canOpen = await Linking.canOpenURL(url).catch(() => false);
     if (canOpen) {
       Linking.openURL(url);
     } else {
-      Alert.alert(
-        'Call Instructor',
-        `Dialing Karim H. at ${lesson.phone}\n(In simulator/device without SIM, call simulation is shown)`
+      showInfo(
+        'Dialing ' +
+          lesson.instructor +
+          ' at ' +
+          lesson.phone +
+          '. This device has no calling app available.',
+        'Call Instructor'
       );
     }
   };
 
   const handleReschedule = () => {
-    Alert.alert(
-      'Reschedule Lesson',
+    showInfo(
       'Please contact TMM Driving School support or your instructor to pick an alternative slot.',
-      [{ text: 'OK' }]
+      'Reschedule Lesson'
     );
   };
 
   const handleCancel = () => {
     onClose();
+    // The dialog renders above the sheet, so it is shown once the sheet is closed.
     setTimeout(() => {
-      Alert.alert(
-        'Cancel Lesson?',
-        'Are you sure you want to cancel your scheduled driving lesson with Karim H.?',
-        [
-          { text: 'Keep Lesson', style: 'cancel' },
-          {
-            text: 'Yes, Cancel',
-            style: 'destructive',
-            onPress: () => {
-              if (onCancelLesson) onCancelLesson();
-            },
-          },
-        ]
-      );
+      showConfirm({
+        title: 'Cancel Lesson?',
+        message:
+          'Are you sure you want to cancel your scheduled driving lesson with ' +
+          lesson.instructor +
+          '?',
+        confirmText: 'Yes, Cancel',
+        cancelText: 'Keep Lesson',
+        onConfirm: () => {
+          if (onCancelLesson) onCancelLesson();
+        },
+      });
     }, 150);
   };
 

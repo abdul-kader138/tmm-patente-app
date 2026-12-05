@@ -226,20 +226,19 @@ export const authApi = {
     return normalizeCustomer(data);
   },
 
-  async logout(): Promise<void> {
-    try {
-      if (api.getToken()) {
-        await api.post('/api/v1/auth/logout', undefined, {
-          skipUnauthorizedHandler: true,
-          timeoutMs: 8000,
-        });
-      }
-    } catch (error) {
-      if (!(error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 0))) {
-        throw error;
-      }
-    } finally {
-      await api.clearToken();
-    }
+  /**
+   * Revokes the session on the server: `POST /api/v1/auth/logout` with the
+   * active bearer token. The token is intentionally left in place so the
+   * request can authenticate; the caller clears local storage afterwards.
+   * Throws on failure so the caller decides how forgiving to be.
+   */
+  async logout(timeoutMs = 8000): Promise<void> {
+    const token = await api.ensureToken();
+    if (!token) return;
+
+    await api.post('/api/v1/auth/logout', undefined, {
+      skipUnauthorizedHandler: true,
+      timeoutMs,
+    });
   },
 };

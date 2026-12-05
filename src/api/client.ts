@@ -28,6 +28,50 @@ export interface RequestOptions extends RequestInit {
   skipUnauthorizedHandler?: boolean;
 }
 
+/** A locally picked file to be sent as multipart/form-data. */
+export interface UploadFile {
+  uri: string;
+  name: string;
+  type: string;
+}
+
+export type FormFieldValue = string | number | boolean | null | undefined | UploadFile;
+
+/** True when the backend answered but the endpoint does not exist yet (safe-fallback territory). */
+export function isMissingEndpointError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 404 || error.status === 405 || error.status === 501)
+  );
+}
+
+function isFormDataBody(body: unknown): boolean {
+  return typeof FormData !== 'undefined' && body instanceof FormData;
+}
+
+/**
+ * Builds a multipart/form-data payload. Plain values are stringified, file objects
+ * are appended in the React Native shape ({ uri, name, type }).
+ */
+export function buildFormData(fields: Record<string, FormFieldValue>): FormData {
+  const form = new FormData();
+
+  Object.entries(fields).forEach(([key, value]) => {
+    if (value === null || value === undefined) return;
+    if (typeof value === 'object') {
+      form.append(key, {
+        uri: value.uri,
+        name: value.name,
+        type: value.type,
+      } as unknown as Blob);
+      return;
+    }
+    form.append(key, String(value));
+  });
+
+  return form;
+}
+
 /**
  * Extracts a clean user-facing message from Laravel validation or error payloads.
  */
@@ -74,20 +118,29 @@ class ApiClient {
     return this.token;
   }
 
+  /**
+   * Returns the active token, hydrating the in-memory copy from storage when
+   * the app has not called `init()` yet. Requests use the same lazy path.
+   */
+  async ensureToken(): Promise<string | null> {
+    if (!this.token) {
+      this.token = await AsyncStorage.getItem(TOKEN_KEY);
+    }
+    return this.token;
+  }
+
   setUnauthorizedHandler(handler: (() => void) | null): void {
     this.unauthorizedHandler = handler;
   }
 
   async request<T>(endpoint: string, options: RequestOptions = {}): Promise<{ data: T; status: number }> {
-    if (!this.token) {
-      this.token = await AsyncStorage.getItem(TOKEN_KEY);
-    }
+    await this.ensureToken();
 
     const { timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHandler = false, ...fetchOptions } = options;
 
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'Content-Type': 'application/json',
+      ...(isFormDataBody(fetchOptions.body) ? {} : { 'Content-Type': 'application/json' }),
       ...(fetchOptions.headers as Record<string, string>),
     };
 
@@ -144,6 +197,23 @@ class ApiClient {
     }
   }
 
+  /**
+   * Sends multipart/form-data (file uploads). Pass plain values as strings and
+   * files as { uri, name, type }.
+   */
+  async postForm<T>(
+    endpoint: string,
+    fields: Record<string, FormFieldValue>,
+    options: RequestOptions = {},
+  ): Promise<T> {
+    const res = await this.request<T>(endpoint, {
+      ...options,
+      method: 'POST',
+      body: buildFormData(fields),
+    });
+    return res.data;
+  }
+
   async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
     const res = await this.request<T>(endpoint, { ...options, method: 'GET' });
     return res.data;
@@ -167,8 +237,12 @@ class ApiClient {
     return res.data;
   }
 
-  async delete<T>(endpoint: string, options?: RequestOptions): Promise<T> {
-    const res = await this.request<T>(endpoint, { ...options, method: 'DELETE' });
+  async delete<T>(endpoint: string, body?: unknown, options?: RequestOptions): Promise<T> {
+    const res = await this.request<T>(endpoint, {
+      ...options,
+      method: 'DELETE',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
     return res.data;
   }
 }

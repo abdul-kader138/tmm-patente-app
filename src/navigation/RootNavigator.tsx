@@ -23,6 +23,7 @@ import { SupportChatScreen } from '../screens/chat/SupportChatScreen';
 import { PaywallScreen } from '../screens/profile/PaywallScreen';
 import { ProgressScreen } from '../screens/profile/ProgressScreen';
 import { QuizSettingsScreen } from '../screens/profile/QuizSettingsScreen';
+import { AccountSettingsScreen } from '../screens/profile/AccountSettingsScreen';
 import { QuizChallengeScreen } from '../screens/challenges/QuizChallengeScreen';
 import { LiveDuelScreen } from '../screens/challenges/LiveDuelScreen';
 import { PracticalDrivingScreen } from '../screens/practical/PracticalDrivingScreen';
@@ -111,6 +112,7 @@ export const RootNavigator: React.FC = () => {
       />
       <Stack.Screen name="Progress" component={ProgressScreen} />
       <Stack.Screen name="QuizSettings" component={QuizSettingsScreen} />
+      <Stack.Screen name="AccountSettings" component={AccountSettingsScreen} />
     </Stack.Navigator>
   );
 };
