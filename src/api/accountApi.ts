@@ -1,4 +1,4 @@
-import { api, ApiError, UploadFile } from './client';
+import { api, ApiError, UploadFile, normalizeFileUri } from './client';
 import { normalizeCustomer } from './authApi';
 import { Customer } from './types';
 
@@ -66,13 +66,29 @@ function profileOrFallback(raw: any): Promise<AccountProfile> {
   return customer ? Promise.resolve(customer) : getAccountProfile();
 }
 
-/** Builds the multipart file part from a picker URI (`file://.../Name.jpg`). */
+const MIME_BY_EXTENSION: Record<string, string> = {
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heic',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+};
+
+/**
+ * Builds the native React Native file part from a picker URI. Returns
+ * `{ uri, name, type }` only - never a Blob/File - because Android's native
+ * uploader throws "Unsupported FormDataPart implementation" for Blob parts.
+ */
 function avatarFile(uri: string): UploadFile {
-  const clean = uri.split('?')[0];
-  const name = clean.split('/').pop() || 'avatar-' + Date.now() + '.jpg';
-  const ext = (name.split('.').pop() || 'jpg').toLowerCase();
-  const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
-  return { uri, name, type };
+  const normalized = normalizeFileUri(uri);
+  const clean = normalized.split('?')[0];
+  const rawName = clean.split('/').pop() || '';
+  const safeName = rawName.includes('.') ? rawName : rawName + '.jpg';
+  const ext = (safeName.split('.').pop() || 'jpg').toLowerCase();
+  const name = safeName || 'avatar-' + Date.now() + '.jpg';
+  return { uri: normalized, name, type: MIME_BY_EXTENSION[ext] ?? 'image/jpeg' };
 }
 
 /** Current customer profile (`GET /api/v1/account`). */
@@ -104,10 +120,27 @@ export async function updateAccountProfile(
   return profileOrFallback(raw);
 }
 
-/** `POST /api/v1/account/avatar` (multipart, field `avatar`, max 5 MB). */
+/**
+ * `POST /api/v1/account/avatar` (multipart, field `avatar`, max 5 MB).
+ * The body is a native `FormData` with a `{ uri, name, type }` part so React
+ * Native's fetch sets `multipart/form-data; boundary=...` itself - no manual
+ * `Content-Type` header is sent (see `ApiClient.request`).
+ */
 export async function uploadAvatar(fileUri: string, timeoutMs = 30000): Promise<AccountProfile> {
-  const raw = await api.postForm<any>(AVATAR_PATH, { avatar: avatarFile(fileUri) }, { timeoutMs });
-  return profileOrFallback(raw);
+  if (!fileUri) {
+    throw new ApiError('No photo was selected. Please choose an image and try again.', 400);
+  }
+  const formData = new FormData();
+  formData.append('avatar', avatarFile(fileUri) as any);
+
+  // Sent verbatim (not JSON-encoded): ApiClient detects the FormData body,
+  // keeps Authorization/Accept, drops Content-Type and passes native parts.
+  const raw = await api.request<any>(AVATAR_PATH, {
+    method: 'POST',
+    body: formData,
+    timeoutMs,
+  });
+  return profileOrFallback(raw.data);
 }
 
 /** `DELETE /api/v1/account/avatar`. */
