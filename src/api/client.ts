@@ -45,34 +45,6 @@ export function isMissingEndpointError(error: unknown): boolean {
   );
 }
 
-function isFormDataBody(body: unknown): boolean {
-  if (!body || typeof body !== 'object') return false;
-  if (typeof FormData !== 'undefined' && body instanceof FormData) return true;
-  // Hermes/polyfilled FormData may not pass `instanceof`; fall back to the tag.
-  const tag = Object.prototype.toString.call(body).toLowerCase();
-  return tag === '[object formdata]' || tag === '[object form-data]';
-}
-
-/** Headers React Native's fetch sets itself; never override them for multipart bodies. */
-const MULTIPART_MANAGED_HEADERS = ['content-type', 'content-length'];
-
-/**
- * React Native's native networking stack only understands the file descriptor
- * `{ uri, name, type }` for `FormData` parts. A `Blob`/`File` part throws
- * "Unsupported FormDataPart implementation" on Android, so everything is
- * normalised at the last moment before the request is handed to fetch.
- */
-function toNativePart(part: unknown, key: string, index: number): unknown {
-  if (!part || typeof part !== 'object') return part;
-  const candidate = part as { uri?: unknown; name?: unknown; type?: unknown };
-  if (typeof candidate.uri !== 'string' || !candidate.uri) return part;
-  return {
-    uri: normalizeFileUri(candidate.uri),
-    name: typeof candidate.name === 'string' && candidate.name ? candidate.name : defaultFileName(key, index),
-    type: typeof candidate.type === 'string' && candidate.type ? candidate.type : mimeTypeForUrl(candidate.uri),
-  };
-}
-
 /** Gives bare absolute paths the `file://` scheme Android's uploader expects. */
 export function normalizeFileUri(uri: string): string {
   const trimmed = uri.trim();
@@ -81,75 +53,6 @@ export function normalizeFileUri(uri: string): string {
   if (trimmed.startsWith('//')) return 'file:' + trimmed;
   if (trimmed.startsWith('/')) return 'file://' + trimmed;
   return trimmed;
-}
-
-function mimeTypeForUrl(uri: string): string {
-  const clean = uri.split('?')[0].toLowerCase();
-  if (clean.endsWith('.png')) return 'image/png';
-  if (clean.endsWith('.webp')) return 'image/webp';
-  if (clean.endsWith('.gif')) return 'image/gif';
-  if (clean.endsWith('.heic') || clean.endsWith('.heif')) return 'image/heic';
-  if (clean.endsWith('.pdf')) return 'application/pdf';
-  return 'image/jpeg';
-}
-
-function defaultFileName(key: string, index: number): string {
-  return 'upload-' + Date.now() + '-' + index + '-' + key.replace(/[^a-z0-9_-]/gi, '') + '.jpg';
-}
-
-/** Rebuilds a FormData with native `{ uri, name, type }` parts (Blob-free). */
-function toNativeFormData(body: FormData): FormData {
-  const native = new FormData();
-  const source = body as unknown as Record<string, unknown>;
-  const keys = Object.keys(source).filter((key) => key !== '_parts' && key !== '_data');
-
-  if (keys.length === 0 && Array.isArray(source._parts)) {
-    (source._parts as unknown[][]).forEach((entry, index) => {
-      const [key, value] = entry;
-      native.append(String(key), toNativePart(value, String(key), index) as unknown as string);
-    });
-    return native;
-  }
-
-  keys.forEach((key, index) => {
-    const value = source[key];
-    const items = Array.isArray(value) ? value : [value];
-    items.forEach((item) => {
-      if (item === undefined || item === null) return;
-      if (typeof item === 'object') {
-        native.append(key, toNativePart(item, key, index) as unknown as string);
-      } else {
-        native.append(key, String(item));
-      }
-    });
-  });
-
-  return native;
-}
-
-/**
- * Builds a multipart/form-data payload. Plain values are stringified, file objects
- * are appended in the React Native shape ({ uri, name, type }) - never as a Blob -
- * because Android's native uploader rejects Blob parts.
- */
-export function buildFormData(fields: Record<string, FormFieldValue>): FormData {
-  const form = new FormData();
-
-  Object.entries(fields).forEach(([key, value]) => {
-    if (value === null || value === undefined) return;
-    if (typeof value === 'object') {
-      const part: UploadFile = {
-        uri: normalizeFileUri(value.uri),
-        name: value.name,
-        type: value.type,
-      };
-      form.append(key, part as unknown as string);
-      return;
-    }
-    form.append(key, String(value));
-  });
-
-  return form;
 }
 
 /**
@@ -218,18 +121,11 @@ class ApiClient {
 
     const { timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHandler = false, ...fetchOptions } = options;
 
-    const isMultipart = isFormDataBody(fetchOptions.body);
     const customHeaders = { ...((fetchOptions.headers as Record<string, string>) ?? {}) };
-    if (isMultipart) {
-      // fetch must own `multipart/form-data; boundary=...`; a manual header breaks uploads.
-      Object.keys(customHeaders).forEach((name) => {
-        if (MULTIPART_MANAGED_HEADERS.includes(name.toLowerCase())) delete customHeaders[name];
-      });
-    }
 
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      ...(isMultipart ? {} : { 'Content-Type': 'application/json' }),
+      'Content-Type': 'application/json',
       ...customHeaders,
     };
 
@@ -245,7 +141,7 @@ class ApiClient {
     try {
       const response = await fetch(url, {
         ...fetchOptions,
-        body: isMultipart ? toNativeFormData(fetchOptions.body as FormData) : fetchOptions.body,
+        body: fetchOptions.body,
         headers,
         signal: controller.signal,
       });
@@ -288,19 +184,98 @@ class ApiClient {
   }
 
   /**
-   * Sends multipart/form-data (file uploads). Pass plain values as strings and
-   * files as { uri, name, type }.
+   * Direct multipart upload that bypasses React Native's fetch FormData bridge.
+   * Exactly one fresh FormData is built with native `{ uri, name, type }` parts
+   * and only `Authorization` + `Accept` are set, so the platform writes the
+   * `multipart/form-data; boundary=...` header itself. Never pass Blobs here.
+   * This is the ONLY file-upload transport in the app: Android's OkHttp bridge
+   * rejects fetch-encoded parts with "Unsupported FormDataPart implementation".
+   */
+  async uploadMultipart<T>(
+    endpoint: string,
+    fields: Record<string, FormFieldValue>,
+    options: RequestOptions = {},
+  ): Promise<{ data: T; status: number }> {
+    const { timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHandler = false } = options;
+    await this.ensureToken();
+
+    const textFields: Array<[string, string]> = [];
+    const fileParts: Array<[string, UploadFile]> = [];
+
+    Object.entries(fields).forEach(([key, value]) => {
+      if (value === null || value === undefined) return;
+      if (typeof value === 'object') {
+        fileParts.push([
+          key,
+          { uri: normalizeFileUri(value.uri), name: value.name, type: value.type },
+        ]);
+        return;
+      }
+      textFields.push([key, String(value)]);
+    });
+
+    const token = this.token;
+    const hadToken = Boolean(token);
+    const url = endpoint.startsWith('http') ? endpoint : `${BASE_API_URL}${endpoint}`;
+
+    const result = await new Promise<{ data: any; status: number }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      xhr.timeout = timeoutMs;
+      xhr.responseType = 'text';
+
+      // Only these two headers: Content-Type (with boundary) belongs to the platform.
+      xhr.setRequestHeader('Accept', 'application/json');
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+      const form = new FormData();
+      textFields.forEach(([key, value]) => form.append(key, value));
+      fileParts.forEach(([key, part]) =>
+        form.append(key, { uri: part.uri, name: part.name, type: part.type } as any),
+      );
+
+      const parse = (): any => {
+        try {
+          return xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          return null;
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve({ data: parse(), status: xhr.status });
+          return;
+        }
+        const body = parse();
+        reject(new ApiError(extractErrorMessage(body, xhr.status), xhr.status, body?.errors, body));
+      };
+      xhr.onerror = () =>
+        reject(new ApiError('Unable to reach the server. Check your connection and try again.', 0));
+      xhr.ontimeout = () =>
+        reject(new ApiError('The upload timed out. Please check your connection and try again.', 0));
+      xhr.onabort = () => reject(new ApiError('The upload was cancelled.', 0));
+
+      xhr.send(form);
+    });
+
+    if (result.status === 401 && hadToken && !skipUnauthorizedHandler) {
+      this.unauthorizedHandler?.();
+    }
+
+    return { data: result.data as T, status: result.status };
+  }
+
+  /**
+   * Multipart POST kept for simple callers. Delegates to `uploadMultipart` so
+   * every file part goes through the raw XHR path instead of RN's fetch bridge.
    */
   async postForm<T>(
     endpoint: string,
     fields: Record<string, FormFieldValue>,
     options: RequestOptions = {},
   ): Promise<T> {
-    const res = await this.request<T>(endpoint, {
-      ...options,
-      method: 'POST',
-      body: buildFormData(fields),
-    });
+    const res = await this.uploadMultipart<T>(endpoint, fields, options);
     return res.data;
   }
 

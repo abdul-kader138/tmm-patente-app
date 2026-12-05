@@ -76,6 +76,8 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   jpeg: 'image/jpeg',
 };
 
+const DEFAULT_UPLOAD_TIMEOUT_MS = 30000;
+
 /**
  * Builds the native React Native file part from a picker URI. Returns
  * `{ uri, name, type }` only - never a Blob/File - because Android's native
@@ -122,27 +124,30 @@ export async function updateAccountProfile(
 
 /**
  * `POST /api/v1/account/avatar` (multipart, field `avatar`, max 5 MB).
- * The body is a native `FormData` with a `{ uri, name, type }` part so React
- * Native's fetch sets `multipart/form-data; boundary=...` itself - no manual
- * `Content-Type` header is sent (see `ApiClient.request`).
+ *
+ * This is the single avatar upload path for every screen (Me tab camera badge
+ * and Personal Information photo card) - no caller builds its own body. The
+ * file is sent through a raw `XMLHttpRequest` with one fresh `FormData` holding
+ * a native `{ uri, name, type }` part, because React Native's fetch re-encodes
+ * FormData through its bridge and OkHttp then answers
+ * "Unsupported FormDataPart implementation". Only `Authorization` and `Accept`
+ * are set, so the platform writes the multipart boundary itself.
  */
-export async function uploadAvatar(fileUri: string, timeoutMs = 30000): Promise<AccountProfile> {
+export async function uploadAvatar(
+  fileUri: string,
+  timeoutMs = DEFAULT_UPLOAD_TIMEOUT_MS,
+): Promise<AccountProfile> {
   if (!fileUri) {
     throw new ApiError('No photo was selected. Please choose an image and try again.', 400);
   }
-  const formData = new FormData();
-  formData.append('avatar', avatarFile(fileUri) as any);
-
-  // Sent verbatim (not JSON-encoded): ApiClient detects the FormData body,
-  // keeps Authorization/Accept, drops Content-Type and passes native parts.
-  const raw = await api.request<any>(AVATAR_PATH, {
-    method: 'POST',
-    body: formData,
-    timeoutMs,
-  });
-  return profileOrFallback(raw.data);
+  const file: UploadFile = avatarFile(fileUri);
+  const { data } = await api.uploadMultipart<any>(
+    AVATAR_PATH,
+    { avatar: { uri: file.uri, name: file.name, type: file.type } },
+    { timeoutMs },
+  );
+  return profileOrFallback(data);
 }
-
 /** `DELETE /api/v1/account/avatar`. */
 export async function removeAvatar(timeoutMs = 15000): Promise<AccountProfile> {
   const raw = await api.delete<any>(AVATAR_PATH, undefined, { timeoutMs });

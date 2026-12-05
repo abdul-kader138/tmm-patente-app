@@ -160,7 +160,8 @@ export async function sendChatText(
 
 /**
  * Uploads a photo/voice note as multipart/form-data. Returns `null` when the
- * endpoint does not exist yet.
+ * endpoint does not exist yet. Uses the same native XHR uploder as the avatar
+ * (never RN fetch/FormData), so Android cannot reject the file part.
  */
 export async function sendChatAttachment(
   thread: ChatThreadKey,
@@ -168,12 +169,12 @@ export async function sendChatAttachment(
   caption?: string,
 ): Promise<ChatMessageDto | null> {
   try {
-    const res = await api.postForm<any>(
+    const { data } = await api.uploadMultipart<any>(
       '/api/v1/chat/attachments',
       { thread: THREAD_PARAM[thread], caption: caption ?? '', attachment: file },
       { timeoutMs: 30000 },
     );
-    return acceptedMessage(res);
+    return acceptedMessage(data);
   } catch (error) {
     if (isMissingEndpointError(error)) return null;
     throw error;
